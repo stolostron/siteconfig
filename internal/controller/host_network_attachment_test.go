@@ -51,6 +51,17 @@ var _ = Describe("Host network attachment reconciliation", func() {
 		operations = nil
 		missingCRD = false
 		c = interceptor.NewClient(createSSAMockClient().(client.WithWatch), interceptor.Funcs{
+			Create: func(ctx context.Context, base client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				options := &client.CreateOptions{}
+				for _, opt := range opts {
+					opt.ApplyToCreate(options)
+				}
+				if len(options.DryRun) > 0 {
+					identity := obj.GetObjectKind().GroupVersionKind().Kind + "/" + obj.GetName()
+					operations = append(operations, "validate:"+identity)
+				}
+				return base.Create(ctx, obj, opts...)
+			},
 			Patch: func(ctx context.Context, base client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 				if patch.Type() == "application/apply-patch+yaml" {
 					options := &client.PatchOptions{}
@@ -60,17 +71,21 @@ var _ = Describe("Host network attachment reconciliation", func() {
 					identity := obj.GetObjectKind().GroupVersionKind().Kind + "/" + obj.GetName()
 					if len(options.DryRun) > 0 {
 						operations = append(operations, "validate:"+identity)
-						if missingCRD && identity == "HostNetworkAttachment/storage-net" {
-							return &meta.NoKindMatchError{
-								GroupKind:        schema.GroupKind{Group: "metal3.io", Kind: "HostNetworkAttachment"},
-								SearchedVersions: []string{"v1alpha1"},
-							}
-						}
 						return nil
 					}
 					operations = append(operations, "apply:"+identity)
 				}
 				return base.Patch(ctx, obj, patch, opts...)
+			},
+			Get: func(ctx context.Context, base client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if missingCRD && obj.GetObjectKind().GroupVersionKind().Kind == "HostNetworkAttachment" {
+					operations = append(operations, "lookup:HostNetworkAttachment/"+key.Name)
+					return &meta.NoKindMatchError{
+						GroupKind:        schema.GroupKind{Group: "metal3.io", Kind: "HostNetworkAttachment"},
+						SearchedVersions: []string{"v1alpha1"},
+					}
+				}
+				return base.Get(ctx, key, obj, opts...)
 			},
 			Delete: func(ctx context.Context, base client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				operations = append(operations, "delete:"+obj.GetName())
@@ -111,16 +126,16 @@ var _ = Describe("Host network attachment reconciliation", func() {
 	It("validates all resources before applying and retries once the HNA CRD is available", func() {
 		missingCRD = true
 		ok, err := r.handleRenderTemplates(ctx, log, cluster)
-		Expect(err).To(HaveOccurred(), "the missing HNA CRD must surface as a dry-run validation error")
-		Expect(ok).To(BeFalse(), "a failed HNA dry run must prevent the apply phase")
-		Expect(operations).To(Equal([]string{"validate:HostNetworkAttachment/storage-net", "validate:BareMetalHost/host"}),
-			"both manifests must be dry-run validated in wave order before any live writes")
+		Expect(err).To(HaveOccurred(), "the missing HNA CRD must surface as a validation error")
+		Expect(ok).To(BeFalse(), "a failed HNA lookup must prevent the apply phase")
+		Expect(operations).To(Equal([]string{"lookup:HostNetworkAttachment/storage-net", "validate:BareMetalHost/host"}),
+			"validation must attempt both manifests in wave order without live writes")
 		Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Name: "host", Namespace: cluster.Namespace},
 			&bmo.BareMetalHost{}))).To(BeTrue(), "failed validation must not create the host")
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed(),
 			"reload the ClusterInstance to verify persisted validation status")
 		condition := meta.FindStatusCondition(cluster.Status.Conditions, string(v1alpha1.RenderedTemplatesValidated))
-		Expect(condition).NotTo(BeNil(), "a failed dry run must set the validation condition")
+		Expect(condition).NotTo(BeNil(), "failed validation must set the validation condition")
 		Expect(condition.Status).To(Equal(metav1.ConditionFalse),
 			"the validation condition must report that the manifests failed validation")
 		Expect(condition.Reason).To(Equal(string(v1alpha1.Failed)),
@@ -134,7 +149,7 @@ var _ = Describe("Host network attachment reconciliation", func() {
 				Expect(manifest.Name).To(Equal("storage-net"),
 					"the failed manifest status must identify the managed attachment")
 				Expect(manifest.Status).To(Equal(v1alpha1.ManifestRenderedFailure),
-					"the HNA dry-run rejection must be recorded on the attachment")
+					"the HNA validation failure must be recorded on the attachment")
 				Expect(manifest.Message).NotTo(BeEmpty(),
 					"the attachment status must explain why validation failed")
 			}

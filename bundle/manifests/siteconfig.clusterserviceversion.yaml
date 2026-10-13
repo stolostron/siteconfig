@@ -1303,6 +1303,7 @@ spec:
           verbs:
           - create
           - delete
+          - get
           - patch
           - update
         - apiGroups:

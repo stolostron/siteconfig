@@ -2856,6 +2856,7 @@ var _ = Describe("executeRenderedManifests", func() {
 		defer ctrl.Finish()
 
 		testClient := mocks.NewGeneratedMockClient(ctrl)
+		testClient.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		testClient.EXPECT().
 			Patch(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 			Return(nil).
@@ -2881,6 +2882,7 @@ var _ = Describe("executeRenderedManifests", func() {
 		defer ctrl.Finish()
 
 		testClient := mocks.NewGeneratedMockClient(ctrl)
+		testClient.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		testClient.EXPECT().
 			Patch(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 			Return(fmt.Errorf("%s", testError)).

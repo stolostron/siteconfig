@@ -51,7 +51,7 @@ func (r *ClusterInstanceReconciler) applyRenderedObject(
 	clusterInstance *v1alpha1.ClusterInstance, object unstructured.Unstructured, dryRun bool,
 ) (controllerutil.OperationResult, error) {
 	if object.GroupVersionKind().Group != "metal3.io" || object.GetKind() != "BareMetalHost" {
-		return applyObject(ctx, c, log, object)
+		return applyRenderedObject(ctx, c, log, clusterInstance, object)
 	}
 	reader := r.APIReader
 	if reader == nil {
