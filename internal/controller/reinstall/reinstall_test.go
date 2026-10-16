@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
@@ -748,14 +749,21 @@ metadata:
 	})
 
 	It("retries deletion after a failure instead of authorizing a new installation", func() {
-		condition := reinstallRenderedManifestsDeletedConditionStatus(metav1.ConditionFalse, v1alpha1.Failed, "Failed")
-		setReinstallStatusCondition(clusterInstance, *condition)
+		setReinstallStatusCondition(clusterInstance, *reinstallRenderedManifestsDeletedConditionStatus(metav1.ConditionFalse, v1alpha1.Failed, "Failed"))
 
 		result, err := handler.ensureRenderedManifestsAreDeleted(ctx, testLogger, clusterInstance)
-		Expect(err).ToNot(HaveOccurred(), "resuming a failed teardown must retry deletion")
-		Expect(result.IsZero()).To(BeFalse(), "resume must wait until the retried deletion is observed complete")
-		condition = findReinstallStatusCondition(clusterInstance, v1alpha1.ReinstallRenderedManifestsDeleted)
-		Expect(condition.Reason).To(Equal(string(v1alpha1.InProgress)), "a failed condition is not proof of teardown")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).ToNot(BeZero())
+		Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(object), object))).To(BeTrue())
+		Expect(clusterInstance.Status.ManifestsRendered).To(HaveLen(1))
+		cond := findReinstallStatusCondition(clusterInstance, v1alpha1.ReinstallRenderedManifestsDeleted)
+		Expect(cond.Reason).To(Equal(string(v1alpha1.InProgress)))
+
+		_, err = handler.ensureRenderedManifestsAreDeleted(ctx, testLogger, clusterInstance)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(clusterInstance.Status.ManifestsRendered).To(BeEmpty())
+		cond = findReinstallStatusCondition(clusterInstance, v1alpha1.ReinstallRenderedManifestsDeleted)
+		Expect(cond.Reason).To(Equal(string(v1alpha1.Completed)))
 	})
 
 	It("should return a timeout condition if deletion times out", func() {
@@ -1005,87 +1013,168 @@ var _ = Describe("ProcessRequest", func() {
 		Expect(result).To(BeZero())
 	})
 
-	It("should set the Paused annotation on the ClusterInstance when an error occurs", func() {
+	DescribeTable("retries cleanup after correction and unpause without advancing while deletion is pending",
+		func(failure string, expectedReason v1alpha1.ClusterInstanceConditionReason) {
 
-		object := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "cm1",
-				Namespace: namespace,
-				Labels:    map[string]string{ci.OwnedByLabel: ci.GenerateOwnedByLabelValue(namespace, name)},
-			},
-		}
+			object := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "cm1",
+					Namespace:  namespace,
+					Labels:     map[string]string{ci.OwnedByLabel: ci.GenerateOwnedByLabelValue(namespace, name)},
+					Finalizers: []string{"example.org/cleanup"},
+				},
+			}
 
-		clusterInstance = &v1alpha1.ClusterInstance{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: namespace,
-			},
-			Spec: v1alpha1.ClusterInstanceSpec{
-				Reinstall: &v1alpha1.ReinstallSpec{
-					PreservationMode: v1alpha1.PreservationModeNone,
-					Generation:       "1234",
+			clusterInstance = &v1alpha1.ClusterInstance{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: namespace,
 				},
-			},
-			Status: v1alpha1.ClusterInstanceStatus{
-				Conditions: []metav1.Condition{},
-				Reinstall: &v1alpha1.ReinstallStatus{
-					InProgressGeneration: "1234",
-					RequestStartTime:     metav1.Now(),
-					RequestEndTime:       metav1.Time{},
-				},
-				ManifestsRendered: []v1alpha1.ManifestReference{
-					{
-						APIGroup:  ptr.To("v1"),
-						Kind:      "ConfigMap",
-						Name:      object.GetName(),
-						Namespace: object.GetNamespace(),
-						SyncWave:  0,
-						Status:    v1alpha1.ManifestRenderedSuccess,
+				Spec: v1alpha1.ClusterInstanceSpec{
+					Reinstall: &v1alpha1.ReinstallSpec{
+						PreservationMode: v1alpha1.PreservationModeNone,
+						Generation:       "1234",
 					},
 				},
-			},
-		}
-
-		setReinstallStatusCondition(clusterInstance, *reinstallRequestValidatedConditionStatus(metav1.ConditionTrue, v1alpha1.Completed, "Valid reinstall request"))
-		setReinstallStatusCondition(clusterInstance, *reinstallPreservationDataBackedupConditionStatus(metav1.ConditionFalse, v1alpha1.PreservationNotRequired, "PreservationMode is set to None."))
-		setReinstallStatusCondition(clusterInstance, *reinstallClusterIdentityDataDetectedConditionStatus(metav1.ConditionFalse, v1alpha1.PreservationNotRequired, "PreservationMode is set to None."))
-		setReinstallStatusCondition(clusterInstance, *reinstallRenderedManifestsDeletedConditionStatus(metav1.ConditionFalse, v1alpha1.InProgress, "Rendered manifests are being deleted"))
-		setReinstallStatusCondition(clusterInstance, *reinstallPreservationDataRestoredConditionStatus(metav1.ConditionFalse, v1alpha1.PreservationNotRequired, "PreservationMode is set to None."))
-		setReinstallStatusCondition(clusterInstance, *reinstallRequestProcessedConditionStatus(metav1.ConditionFalse, v1alpha1.InProgress, "In progress"))
-
-		c = fakeclient.NewClientBuilder().
-			WithScheme(scheme.Scheme).
-			WithStatusSubresource(&v1alpha1.ClusterInstance{}).
-			WithObjects(clusterInstance, object).
-			WithInterceptorFuncs(interceptor.Funcs{
-				Delete: func(ctx context.Context, fclient client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-					return cierrors.NewDeletionTimeoutError("")
+				Status: v1alpha1.ClusterInstanceStatus{
+					Conditions: []metav1.Condition{},
+					Reinstall: &v1alpha1.ReinstallStatus{
+						InProgressGeneration: "1234",
+						RequestStartTime:     metav1.Now(),
+						RequestEndTime:       metav1.Time{},
+					},
+					ManifestsRendered: []v1alpha1.ManifestReference{
+						{
+							APIGroup:  ptr.To("v1"),
+							Kind:      "ConfigMap",
+							Name:      object.GetName(),
+							Namespace: object.GetNamespace(),
+							SyncWave:  0,
+							Status:    v1alpha1.ManifestRenderedSuccess,
+						},
+					},
 				},
-			}).
-			Build()
+			}
 
-		handler = &ReinstallHandler{
-			ConfigStore:     configStore,
-			Client:          c,
-			DeletionHandler: &deletion.DeletionHandler{Client: c, Logger: testLogger},
-			Logger:          testLogger,
-		}
+			setReinstallStatusCondition(clusterInstance, *reinstallRequestValidatedConditionStatus(metav1.ConditionTrue, v1alpha1.Completed, "Valid reinstall request"))
+			setReinstallStatusCondition(clusterInstance, *reinstallPreservationDataBackedupConditionStatus(metav1.ConditionFalse, v1alpha1.PreservationNotRequired, "PreservationMode is set to None."))
+			setReinstallStatusCondition(clusterInstance, *reinstallClusterIdentityDataDetectedConditionStatus(metav1.ConditionFalse, v1alpha1.PreservationNotRequired, "PreservationMode is set to None."))
+			setReinstallStatusCondition(clusterInstance, *reinstallRenderedManifestsDeletedConditionStatus(metav1.ConditionFalse, v1alpha1.InProgress, "Rendered manifests are being deleted"))
+			setReinstallStatusCondition(clusterInstance, *reinstallPreservationDataRestoredConditionStatus(metav1.ConditionFalse, v1alpha1.PreservationNotRequired, "PreservationMode is set to None."))
+			setReinstallStatusCondition(clusterInstance, *reinstallRequestProcessedConditionStatus(metav1.ConditionFalse, v1alpha1.InProgress, "In progress"))
 
-		handler.ConfigStore.SetAllowReinstalls(true)
+			c = fakeclient.NewClientBuilder().
+				WithScheme(scheme.Scheme).
+				WithStatusSubresource(&v1alpha1.ClusterInstance{}).
+				WithObjects(clusterInstance, object).
+				Build()
 
-		// Verify that the paused annotation is not set on the ClusterInstance
-		Expect(c.Get(ctx, client.ObjectKeyFromObject(clusterInstance), clusterInstance)).To(Succeed())
-		Expect(clusterInstance.IsPaused()).To(BeFalse())
+			failCleanup := true
+			cleanupClient := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+				Get: func(ctx context.Context, inner client.WithWatch, key client.ObjectKey, obj client.Object,
+					opts ...client.GetOption) error {
+					if failCleanup && failure == "get" {
+						return errors.New("resource read failed")
+					}
+					return inner.Get(ctx, key, obj, opts...)
+				},
+				Delete: func(ctx context.Context, inner client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if failCleanup {
+						switch failure {
+						case "delete":
+							return errors.New("resource deletion rejected")
+						case "timeout":
+							return cierrors.NewDeletionTimeoutError(obj.GetName())
+						}
+					}
+					return inner.Delete(ctx, obj, opts...)
+				},
+				SubResourcePatch: func(ctx context.Context, inner client.Client, subresource string, obj client.Object,
+					patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if failCleanup && failure == "status" {
+						return errors.New("cleanup status write failed")
+					}
+					return inner.SubResource(subresource).Patch(ctx, obj, patch, opts...)
+				},
+			})
 
-		result, err := handler.ProcessRequest(ctx, clusterInstance)
-		Expect(err).To(HaveOccurred())
-		Expect(cierrors.IsDeletionTimeoutError(err)).To(BeTrue())
-		Expect(result).To(BeZero())
+			handler = &ReinstallHandler{
+				ConfigStore:     configStore,
+				Client:          c,
+				DeletionHandler: &deletion.DeletionHandler{Client: cleanupClient, Logger: testLogger},
+				Logger:          testLogger,
+			}
 
-		// Verify that the paused annotation is set on the ClusterInstance
-		Expect(c.Get(ctx, client.ObjectKeyFromObject(clusterInstance), clusterInstance)).To(Succeed())
-		Expect(clusterInstance.IsPaused()).To(BeTrue())
-	})
+			handler.ConfigStore.SetAllowReinstalls(true)
+
+			// Verify that the paused annotation is not set on the ClusterInstance
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(clusterInstance), clusterInstance)).To(Succeed())
+			Expect(clusterInstance.IsPaused()).To(BeFalse())
+
+			result, err := handler.ProcessRequest(ctx, clusterInstance)
+			Expect(err).To(HaveOccurred())
+			Expect(result).To(BeZero())
+
+			// Verify that the paused annotation is set on the ClusterInstance
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(clusterInstance), clusterInstance)).To(Succeed())
+			Expect(clusterInstance.IsPaused()).To(BeTrue())
+			cond := findReinstallStatusCondition(clusterInstance, v1alpha1.ReinstallRenderedManifestsDeleted)
+			Expect(cond.Reason).To(Equal(string(expectedReason)))
+			Expect(clusterInstance.Status.Reinstall.ObservedGeneration).To(BeEmpty())
+			Expect(clusterInstance.Status.Reinstall.RequestEndTime.IsZero()).To(BeTrue())
+
+			// Unpausing without correcting the failure must retry cleanup and pause again.
+			// A status write is only attempted when manifest status changes.
+			if failure != "status" {
+				Expect(ci.RemovePause(ctx, c, testLogger, clusterInstance)).To(Succeed())
+				result, err = handler.ProcessRequest(ctx, clusterInstance)
+				Expect(err).To(HaveOccurred())
+				Expect(result).To(BeZero())
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(clusterInstance), clusterInstance)).To(Succeed())
+				Expect(clusterInstance.IsPaused()).To(BeTrue())
+				Expect(clusterInstance.Status.Reinstall.ObservedGeneration).To(BeEmpty())
+			}
+
+			// Once corrected, cleanup still has to wait for the resource's finalizer.
+			failCleanup = false
+			Expect(ci.RemovePause(ctx, c, testLogger, clusterInstance)).To(Succeed())
+			result, err = handler.ProcessRequest(ctx, clusterInstance)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).ToNot(BeZero())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(clusterInstance), clusterInstance)).To(Succeed())
+			Expect(clusterInstance.IsPaused()).To(BeFalse())
+			Expect(clusterInstance.Status.ManifestsRendered).To(HaveLen(1))
+			cond = findReinstallStatusCondition(clusterInstance, v1alpha1.ReinstallRenderedManifestsDeleted)
+			Expect(cond.Reason).To(Equal(string(v1alpha1.InProgress)))
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(clusterInstance.Status.Reinstall.ObservedGeneration).To(BeEmpty())
+			Expect(clusterInstance.Status.Reinstall.RequestEndTime.IsZero()).To(BeTrue())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(object), object)).To(Succeed())
+			Expect(object.DeletionTimestamp.IsZero()).To(BeFalse())
+			object.Finalizers = nil
+			Expect(c.Update(ctx, object)).To(Succeed())
+
+			_, err = handler.ProcessRequest(ctx, clusterInstance)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(clusterInstance), clusterInstance)).To(Succeed())
+			Expect(clusterInstance.Status.ManifestsRendered).To(BeEmpty())
+			cond = findReinstallStatusCondition(clusterInstance, v1alpha1.ReinstallRenderedManifestsDeleted)
+			Expect(cond.Reason).To(Equal(string(v1alpha1.Completed)))
+			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+
+			_, err = handler.ProcessRequest(ctx, clusterInstance)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(clusterInstance), clusterInstance)).To(Succeed())
+			Expect(clusterInstance.Status.Reinstall.ObservedGeneration).To(Equal(clusterInstance.Spec.Reinstall.Generation))
+			cond = findReinstallStatusCondition(clusterInstance, v1alpha1.ReinstallRequestProcessed)
+			Expect(cond.Reason).To(Equal(string(v1alpha1.Completed)))
+			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		},
+		Entry("resource read failure", "get", v1alpha1.Failed),
+		Entry("resource deletion rejection", "delete", v1alpha1.Failed),
+		Entry("cleanup status write failure", "status", v1alpha1.Failed),
+		Entry("deletion timeout", "timeout", v1alpha1.TimedOut),
+	)
 })
 
 var _ = Describe("applyPreservedLabelToClusterInstanceSecrets", func() {

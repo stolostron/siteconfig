@@ -365,6 +365,10 @@ func (r *ReinstallHandler) ensureRenderedManifestsAreDeleted(ctx context.Context
 
 	if !deletionCompleted {
 		log.Info("Waiting for rendered manifests to be deleted")
+		if renderedManifestsDeletedCondition.Reason != string(v1alpha1.InProgress) {
+			renderedManifestsDeletedCondition = reinstallRenderedManifestsDeletedConditionStatus(
+				metav1.ConditionFalse, v1alpha1.InProgress, "Rendered manifests are being deleted")
+		}
 		result = reconcile.Result{Requeue: true, RequeueAfter: deletionRequeueWithMediumInterval}
 		return
 	}
