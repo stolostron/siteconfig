@@ -34,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
@@ -184,4 +185,62 @@ metadata:
 		Entry("BareMetalHost admission rejects the dry-run apply", false, "validate:BareMetalHost/host"),
 	)
 
+	It("retains the finalizer on a missing-kind error and completes cleanup when the CRD is available", func() {
+		missingCRD = true
+		ok, err := r.handleRenderTemplates(ctx, log, cluster)
+		Expect(err).To(HaveOccurred())
+		Expect(meta.IsNoMatchError(err)).To(BeTrue())
+		Expect(ok).To(BeFalse())
+		// A missing API fails the initial read before a dry-run write.
+		Expect(operations).To(Equal([]string{"lookup:BareMetalHost/host"}))
+		Expect(c.Delete(ctx, cluster)).To(Succeed())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+		Expect(cluster.Status.ManifestsRendered).To(HaveLen(1))
+		Expect(cluster.Status.ManifestsRendered[0].Status).To(Equal(v1alpha1.ManifestRenderedFailure))
+		_, err = r.handleFinalizer(ctx, log, cluster)
+		Expect(err).To(HaveOccurred())
+		Expect(meta.IsNoMatchError(err)).To(BeTrue())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+		Expect(cluster.Finalizers).To(ContainElement(clusterInstanceFinalizer))
+		Expect(cluster.Status.ManifestsRendered).To(HaveLen(1))
+		Expect(cluster.Status.ManifestsRendered[0].Kind).To(Equal("BareMetalHost"))
+		Expect(cluster.Status.ManifestsRendered[0].Status).To(Equal(v1alpha1.ManifestDeletionFailure))
+		missingCRD = false
+		_, err = r.handleFinalizer(ctx, log, cluster)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))).To(BeTrue())
+	})
+
+	It("prunes explicit candidates before dry-run validation", func() {
+		templates.Data["prune"] = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: old-config
+  namespace: "{{ .Spec.ClusterName }}"
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "0"
+`
+		Expect(c.Update(ctx, templates)).To(Succeed())
+		cluster.Spec.PruneManifests = []v1alpha1.ResourceRef{{APIVersion: "v1", Kind: "ConfigMap"}}
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+		candidate := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "old-config", Namespace: cluster.Namespace,
+			Labels: map[string]string{ci.OwnedByLabel: ci.GenerateOwnedByLabelValue(cluster.Namespace, cluster.Name)}}}
+		Expect(c.Create(ctx, candidate)).To(Succeed())
+		cluster.Status.ManifestsRendered = []v1alpha1.ManifestReference{{APIGroup: ptr.To("v1"), Kind: "ConfigMap",
+			Name: candidate.Name, Namespace: candidate.Namespace, Status: v1alpha1.ManifestRenderedSuccess}}
+		Expect(c.Status().Update(ctx, cluster)).To(Succeed())
+		missingCRD = true
+		ok, err := r.handleRenderTemplates(ctx, log, cluster)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeFalse())
+		Expect(operations).To(Equal([]string{"delete:old-config"}))
+		ok, err = r.handleRenderTemplates(ctx, log, cluster)
+		Expect(err).To(HaveOccurred())
+		Expect(meta.IsNoMatchError(err)).To(BeTrue())
+		Expect(ok).To(BeFalse())
+		Expect(operations).To(Equal([]string{"delete:old-config", "lookup:BareMetalHost/host"}))
+		Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(candidate), candidate))).To(BeTrue())
+		Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Name: "host", Namespace: cluster.Namespace},
+			&bmo.BareMetalHost{}))).To(BeTrue(), "failed validation must not apply the host")
+	})
 })
