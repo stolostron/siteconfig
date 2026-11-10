@@ -2925,9 +2925,17 @@ func createSSAMockClient(objects ...client.Object) client.Client {
 						if !apierrors.IsNotFound(err) {
 							return err
 						}
+						// The API server accepts version zero for an SSA create, but fake Create requires it to be empty.
+						if obj.GetResourceVersion() == "0" {
+							obj.SetResourceVersion("")
+						}
 						return c.Create(ctx, obj) // Create if not found
 					}
 
+					if obj.GetResourceVersion() == "0" {
+						resource, _ := meta.UnsafeGuessKindToResource(existing.GroupVersionKind())
+						return apierrors.NewConflict(resource.GroupResource(), key.Name, fmt.Errorf("object already exists"))
+					}
 					obj.SetResourceVersion(existing.GetResourceVersion())
 
 					// Minimal SSA merge for ConfigMap/Secret data fields
