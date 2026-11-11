@@ -731,8 +731,8 @@ func (r *ClusterInstanceReconciler) executeRenderedManifests(
 
 		status := v1alpha1.ManifestRenderedFailure
 		message := ""
-		if result, applyErr := r.applyRenderedObject(
-			ctx, c, log, clusterInstance, object.GetObject(), dryRun); applyErr != nil {
+		result, applyErr := r.applyRenderedObject(ctx, c, log, clusterInstance, object.GetObject(), dryRun)
+		if applyErr != nil {
 			errs = append(errs, applyErr)
 			ok = false
 			message = applyErr.Error()
@@ -746,6 +746,11 @@ func (r *ClusterInstanceReconciler) executeRenderedManifests(
 			manifestsRendered = append(manifestsRendered, *manifestRef)
 		} else {
 			manifestsRendered[index].UpdateStatus(manifestRef.Status, manifestRef.Message)
+			// Only a persisted apply moves the tracked API version. A successful
+			// dry-run must not record a version whose apply may still fail.
+			if applyErr == nil && manifestStatus != v1alpha1.ManifestRenderedValidated {
+				manifestsRendered[index].APIGroup = manifestRef.APIGroup
+			}
 		}
 	}
 

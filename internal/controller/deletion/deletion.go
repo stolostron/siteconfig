@@ -18,6 +18,7 @@ package deletion
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -235,12 +236,21 @@ func objectsForClusterInstance(clusterInstance *v1alpha1.ClusterInstance) []ci.R
 
 func isObjectDeleted(ctx context.Context, c client.Client, obj client.Object) (bool, error) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-		if apierrors.IsNotFound(err) {
+		if objectNotFound(err, obj.GetName()) {
 			return true, nil
 		}
 		return false, fmt.Errorf("failed to retrieve object: %w", err)
 	}
 	return false, nil
+}
+
+// objectNotFound distinguishes an absent object from an absent API endpoint.
+// A generic 404 for an unserved API version must not let cleanup forget a
+// resource that may still exist through another served version.
+func objectNotFound(err error, name string) bool {
+	var status apierrors.APIStatus
+	return apierrors.IsNotFound(err) && !apierrors.IsUnexpectedServerError(err) && errors.As(err, &status) &&
+		status.Status().Details != nil && status.Status().Details.Name == name
 }
 
 func initiateObjectDeletion(ctx context.Context, c client.Client, obj client.Object) error {

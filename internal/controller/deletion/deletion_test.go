@@ -822,6 +822,51 @@ var _ = Describe("Helper Functions", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(deleted).To(BeFalse())
 		})
+
+		It("should not mistake an unavailable API endpoint for a deleted object", func() {
+			obj := &unstructured.Unstructured{}
+			obj.SetGroupVersionKind(schema.GroupVersionKind{
+				Group: "example.test", Version: "v1alpha1", Kind: "Widget",
+			})
+			obj.SetName("widget")
+			obj.SetNamespace(Namespace)
+
+			endpointNotFound := apierrors.NewGenericServerResponse(404, "get",
+				schema.GroupResource{Group: "example.test", Resource: "widgets"}, obj.GetName(),
+				"the server could not find the requested resource", 0, true)
+			unavailableClient := interceptor.NewClient(fakeclient.NewClientBuilder().Build(), interceptor.Funcs{
+				Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+					return endpointNotFound
+				},
+			})
+
+			deleted, err := isObjectDeleted(ctx, unavailableClient, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			Expect(deleted).To(BeFalse())
+		})
+
+		It("should not treat a NotFound for a different object as deletion", func() {
+			obj := &unstructured.Unstructured{}
+			obj.SetGroupVersionKind(schema.GroupVersionKind{
+				Group: "example.test", Version: "v1alpha1", Kind: "Widget",
+			})
+			obj.SetName("widget")
+			obj.SetNamespace(Namespace)
+
+			otherNotFound := apierrors.NewNotFound(schema.GroupResource{Group: "example.test", Resource: "widgets"}, "other")
+			Expect(otherNotFound.Status().Details).ToNot(BeNil())
+			mismatchedClient := interceptor.NewClient(fakeclient.NewClientBuilder().Build(), interceptor.Funcs{
+				Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+					return otherNotFound
+				},
+			})
+
+			deleted, err := isObjectDeleted(ctx, mismatchedClient, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			Expect(deleted).To(BeFalse())
+		})
 	})
 
 	Describe("timeoutExceeded", func() {
