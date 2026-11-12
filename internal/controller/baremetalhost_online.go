@@ -32,6 +32,7 @@ import (
 
 	"github.com/stolostron/siteconfig/api/v1alpha1"
 	ci "github.com/stolostron/siteconfig/internal/controller/clusterinstance"
+	"github.com/stolostron/siteconfig/internal/controller/restoration"
 )
 
 const (
@@ -52,6 +53,9 @@ func (r *ClusterInstanceReconciler) applyRenderedObject(
 ) (controllerutil.OperationResult, error) {
 	if object.GroupVersionKind().Group != "metal3.io" || object.GetKind() != "BareMetalHost" {
 		return applyRenderedObject(ctx, c, log, clusterInstance, object)
+	}
+	if err := restoration.ValidateTemplate(&object); err != nil {
+		return controllerutil.OperationResultNone, fmt.Errorf("invalid rendered resource: %w", err)
 	}
 	reader := r.APIReader
 	if reader == nil {

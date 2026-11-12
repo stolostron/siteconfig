@@ -25,10 +25,12 @@ import (
 	. "github.com/onsi/gomega"
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -38,10 +40,7 @@ import (
 
 func TestRenderedResourceIntegration(t *testing.T) {
 	g := NewWithT(t)
-	env := &envtest.Environment{}
-	cfg, err := env.Start()
-	g.Expect(err).NotTo(HaveOccurred())
-	t.Cleanup(func() { g.Expect(env.Stop()).To(Succeed()) })
+	cfg := startIntegrationEnv(t)
 	c, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	g.Expect(err).NotTo(HaveOccurred())
 	ctx := context.Background()
@@ -77,4 +76,18 @@ func TestRenderedResourceIntegration(t *testing.T) {
 		g.Expect(live.Object).NotTo(HaveKey("data"))
 		g.Expect(ci.GetOwner(live)).To(Equal("restoration-test_cluster"))
 	})
+}
+
+// startIntegrationEnv starts a local API server with the given CRDs and stops it
+// when the test ends. An explicit advertise address lets the API server start in
+// network namespaces without a default route, such as some CI containers.
+func startIntegrationEnv(t *testing.T, crds ...*apiextensionsv1.CustomResourceDefinition) *rest.Config {
+	t.Helper()
+	g := NewWithT(t)
+	env := &envtest.Environment{CRDs: crds}
+	env.ControlPlane.GetAPIServer().Configure().Set("advertise-address", "127.0.0.1")
+	cfg, err := env.Start()
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(func() { g.Expect(env.Stop()).To(Succeed()) })
+	return cfg
 }

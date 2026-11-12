@@ -39,6 +39,7 @@ func (e *ClusterInstanceError) Error() string {
 const (
 	ErrorTypeNotOwnedObject              = "NOT_OWNED_OBJECT"
 	ErrorTypeDeletionTimeout             = "DELETION_TIMEOUT"
+	ErrorTypeRestorationConflict         = "RESTORATION_CONFLICT"
 	ErrorTypeManagedClusterNotInManifest = "MANAGED_CLUSTER_NOT_IN_MANIFEST"
 	ErrorTypeUnknown                     = ""
 )
@@ -108,6 +109,17 @@ func IsNotOwnedObject(err error) bool {
 // IsDeletionTimeoutError checks if an error contains a DeletionTimeoutError.
 func IsDeletionTimeoutError(err error) bool {
 	return isErrorOfType(err, ErrorTypeDeletionTimeout)
+}
+
+// NewRestorationConflictError identifies restoration failures requiring explicit
+// correction and unpause. API transport errors and version races are retried.
+func NewRestorationConflictError(resourceID, reason string) error {
+	return New(ErrorTypeRestorationConflict, fmt.Sprintf("cannot restore resource (%s): %s", resourceID, reason))
+}
+
+// IsRestorationConflictError reports a conflict, including in aggregated manifest errors.
+func IsRestorationConflictError(err error) bool {
+	return isErrorOfType(err, ErrorTypeRestorationConflict)
 }
 
 // IsManagedClusterNotInManifestError checks if an error indicates the ManagedCluster

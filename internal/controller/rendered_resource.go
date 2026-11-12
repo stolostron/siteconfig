@@ -31,6 +31,7 @@ import (
 
 	"github.com/stolostron/siteconfig/api/v1alpha1"
 	ci "github.com/stolostron/siteconfig/internal/controller/clusterinstance"
+	"github.com/stolostron/siteconfig/internal/controller/restoration"
 )
 
 // This manager is used only to bootstrap a create-only request. Its Update
@@ -46,6 +47,9 @@ func applyRenderedObject(ctx context.Context, c client.Client, log *zap.Logger,
 	clusterInstance *v1alpha1.ClusterInstance, rendered unstructured.Unstructured,
 ) (controllerutil.OperationResult, error) {
 	desired := rendered.DeepCopy()
+	if err := restoration.ValidateTemplate(desired); err != nil {
+		return controllerutil.OperationResultNone, fmt.Errorf("invalid rendered resource: %w", err)
+	}
 	owner := ci.GenerateOwnedByLabelValue(clusterInstance.Namespace, clusterInstance.Name)
 	labels := desired.GetLabels()
 	if labels == nil {
