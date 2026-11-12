@@ -95,7 +95,7 @@ func ReleaseUnowned(ctx context.Context, c client.Client, instance *v1alpha1.Clu
 
 	released := live.DeepCopy()
 	releaseClaim(released)
-	if err := patchRestoration(ctx, c, live, released, r.applyManager(), nil); err != nil {
+	if err := patchRestoration(ctx, c, live, released, r.applyManager(), nil, nil); err != nil {
 		return err
 	}
 	logger(ctx, live).Info("Released recovery metadata of a resource whose ownership label was removed")
@@ -109,12 +109,57 @@ func (r *record) applyManager() string {
 	return ApplyFieldManager
 }
 
+// restoreRetiredFields restores only fields that the template stopped managing,
+// retaining the resource claim and recovery data for fields still managed.
+// desired is the current template, which decides which emptied maps stay.
+func restoreRetiredFields(ctx context.Context, c client.Client, live, desired *unstructured.Unstructured,
+	r *record, manager string,
+) error {
+	return restoreRetiredFieldsFromPreview(ctx, c, live, live, desired, r, manager)
+}
+
+// restoreRetiredFieldsFromPreview is used by validation: preview is the
+// unpersisted SSA dry-run result that supplies current values, while the patch
+// is still built against the persisted live object.
+func restoreRetiredFieldsFromPreview(ctx context.Context, c client.Client,
+	preview, live, desired *unstructured.Unstructured, r *record, manager string,
+) error {
+	var retired, remaining []field
+	for _, f := range r.Fields {
+		if f.Retiring {
+			retired = append(retired, f)
+		} else {
+			remaining = append(remaining, f)
+		}
+	}
+	if len(retired) == 0 {
+		return nil
+	}
+	retired = r.introducedMapOriginals(preview, retired)
+	restored, err := withOriginals(preview, retired)
+	if err != nil {
+		return err
+	}
+	next := *r
+	next.Fields, next.Parents = remaining, retireEmptyParents(restored, desired, r.Parents, retired)
+	if err := next.write(restored); err != nil {
+		return err
+	}
+	if err := patchRestoration(ctx, c, live, restored, manager, retired, absentPaths(retired)); err != nil {
+		return err
+	}
+	logger(ctx, live).Info("Restored fields omitted from the template", "fields", len(retired))
+	*r = next
+	return nil
+}
+
 // restoreAllFields reverts every tracked field and releases the claim and
 // recovery metadata. Untracked fields are preserved.
 func restoreAllFields(ctx context.Context, c client.Client, live *unstructured.Unstructured,
 	r *record, manager string,
 ) error {
-	restored, err := withOriginals(live, r.Fields)
+	fields := r.introducedMapOriginals(live, r.Fields)
+	restored, err := withOriginals(live, fields)
 	if err != nil {
 		return err
 	}
@@ -123,7 +168,9 @@ func restoreAllFields(ctx context.Context, c client.Client, live *unstructured.U
 	// normal deletion refuses to delete this resource on a cleanup retry.
 	releaseClaim(restored)
 	removeEmptyParents(live, restored, r.Parents)
-	return patchRestoration(ctx, c, live, restored, manager, absentPaths(r.Fields))
+	// A full release must include unchanged and excluded fields, which have SSA
+	// ownership but no saved baseline, so every owned field is released.
+	return patchRestoration(ctx, c, live, restored, manager, nil, absentPaths(fields))
 }
 
 // absentPaths returns the paths of fields whose original value is absent.
@@ -193,11 +240,13 @@ func releaseClaim(obj *unstructured.Unstructured) {
 // record, the restored fields are committed first with the record and claim
 // retained; the record is released only after that response is verified. A
 // difference in the committed release is reported, but the release is already
-// persisted. With a manager, the final patch also releases all of its field
-// ownership. unset lists paths restored to absent, where a value the API server
-// supplies, such as a schema default, is accepted (see acceptUnsetValues).
+// persisted. With a manager, the final patch also releases its field ownership:
+// all of it when retired is nil, or only the retired fields, including any
+// already restored.
+// unset lists paths restored to absent, where a value the API server supplies,
+// such as a schema default, is accepted (see acceptUnsetValues).
 func patchRestoration(ctx context.Context, c client.Client, live, restored *unstructured.Unstructured,
-	manager string, unset [][]string,
+	manager string, retired []field, unset [][]string,
 ) error {
 	original := live.DeepCopy()
 	// Phase 1: commit the restored field values while keeping the claim and the
@@ -210,7 +259,7 @@ func patchRestoration(ctx context.Context, c client.Client, live, restored *unst
 		if err := retainRestorationRecovery(staged, original); err != nil {
 			return err
 		}
-		if err := patchRestorationStep(ctx, c, live, staged, "", unset); err != nil {
+		if err := patchRestorationStep(ctx, c, live, staged, "", nil, unset); err != nil {
 			return err
 		}
 		// A real commit updates live to the verified response, whose version
@@ -226,7 +275,7 @@ func patchRestoration(ctx context.Context, c client.Client, live, restored *unst
 	// needed because the API server records the manager of any write as the
 	// owner of the fields it changes, so the phase 1 write cannot also release
 	// ownership of the restored values.
-	return patchRestorationStep(ctx, c, live, restored, manager, unset)
+	return patchRestorationStep(ctx, c, live, restored, manager, retired, unset)
 }
 
 // retainRestorationRecovery copies the claim and both recovery annotations from
@@ -256,7 +305,7 @@ func retainRestorationRecovery(target, original *unstructured.Unstructured) erro
 // values, so it is reported as a conflict instead of being accepted, except for
 // values the server supplies at unset paths, which are adopted into restored.
 func patchRestorationStep(ctx context.Context, c client.Client, live, restored *unstructured.Unstructured,
-	manager string, unset [][]string,
+	manager string, retired []field, unset [][]string,
 ) error {
 	before := restorationPatchObject(live)
 	after := restorationPatchObject(restored)
@@ -265,7 +314,13 @@ func patchRestorationStep(ctx context.Context, c client.Client, live, restored *
 		return fmt.Errorf("build restoration patch: %w", err)
 	}
 	if manager != "" {
-		if entries, changed := releasedOwnership(live, manager); changed {
+		entries, changed := releasedOwnership(live, manager)
+		if retired != nil {
+			if entries, changed, err = retirementOwnership(live, manager, retired); err != nil {
+				return err
+			}
+		}
+		if changed {
 			operations = append(operations, jsondiff.Operation{Type: jsondiff.OperationReplace,
 				Path: "/metadata/managedFields", Value: entries})
 		}

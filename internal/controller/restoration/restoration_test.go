@@ -19,6 +19,7 @@ package restoration
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -300,7 +301,8 @@ var _ = Describe("restoration records", func() {
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
 		Expect(obj.Object).To(Equal(before.Object))
 	})
-	DescribeTable("retains recovery data when the committed restoration differs from its preview", func(current string) {
+	DescribeTable("retains recovery data when the committed restoration differs from its preview", func(retiringOnly bool, current string) {
+		r.Fields[0].Retiring = retiringOnly
 		obj.Object["data"] = map[string]interface{}{"key": current}
 		Expect(r.write(obj)).To(Succeed())
 		Expect(c.Update(ctx, obj)).To(Succeed())
@@ -322,7 +324,12 @@ var _ = Describe("restoration records", func() {
 				return nil
 			},
 		})
-		err := Restore(ctx, mutated, instance, obj)
+		var err error
+		if retiringOnly {
+			err = restoreRetiredFields(ctx, mutated, obj, resource(), r, "manager")
+		} else {
+			err = Restore(ctx, mutated, instance, obj)
+		}
 		Expect(cierrors.IsRestorationConflictError(err)).To(BeTrue())
 		Expect(err).To(MatchError(ContainSubstring("API changed the committed restoration at /data/key")))
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
@@ -332,12 +339,21 @@ var _ = Describe("restoration records", func() {
 		saved, err := readRecord(obj)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(saved.Fields[0].Original).To(Equal(value{true, "old"}))
-		Expect(Restore(ctx, c, instance, obj)).To(Succeed())
-		Expect(HasRecord(obj)).To(BeFalse())
+		Expect(saved.Fields[0].Retiring).To(Equal(retiringOnly))
+		if retiringOnly {
+			Expect(restoreRetiredFields(ctx, c, obj, resource(), saved, "manager")).To(Succeed())
+			Expect(HasRecord(obj)).To(BeTrue())
+			Expect(saved.Fields).To(HaveLen(1))
+		} else {
+			Expect(Restore(ctx, c, instance, obj)).To(Succeed())
+			Expect(HasRecord(obj)).To(BeFalse())
+		}
 		Expect(obj.Object["data"]).To(Equal(map[string]interface{}{"key": "old"}))
 	},
-		Entry("full restoration", "new"),
-		Entry("full restoration already at baseline", "old"),
+		Entry("full restoration", false, "new"),
+		Entry("full restoration already at baseline", false, "old"),
+		Entry("field retirement", true, "new"),
+		Entry("field retirement already at baseline", true, "old"),
 	)
 	It("reports a conflict when admission changes the committed release", func() {
 		commits := 0
@@ -490,6 +506,22 @@ var _ = Describe("restoration records", func() {
 		Expect(cierrors.IsRestorationError(err)).To(BeTrue())
 		Expect(cierrors.IsRestorationConflictError(err)).To(BeFalse())
 	})
+	DescribeTable("restores retiring fields without dropping the active baseline", func(current string) {
+		r.Fields[0].Retiring = true
+		obj.Object["data"] = map[string]interface{}{"key": current}
+		Expect(r.write(obj)).To(Succeed())
+		Expect(c.Update(ctx, obj)).To(Succeed())
+		Expect(restoreRetiredFields(ctx, c, obj, resource(), r, "manager")).To(Succeed())
+		Expect(obj.Object["data"]).To(Equal(map[string]interface{}{"key": "old"}))
+		Expect(r.Fields).To(HaveLen(1))
+		Expect(obj.GetAnnotations()).To(HaveKey(Annotation))
+		Expect(obj.GetAnnotations()).To(HaveKeyWithValue(AdoptedAnnotation, "true"))
+		Expect(ci.GetOwner(obj)).To(Equal("test_cluster"))
+	},
+		Entry("still at the applied value", "new"),
+		Entry("already at the original value", "old"),
+		Entry("changed by another writer", "external"),
+	)
 	It("rejects an incompatible parent shape", func() {
 		r.Fields[0] = field{Path: []string{"data", "key", "child"}, Original: value{true, "old"}}
 		Expect(r.write(obj)).To(Succeed())
@@ -541,10 +573,10 @@ var _ = Describe("tracking changes", func() {
 		live.Object["data"] = map[string]interface{}{"key": "original"}
 		desired := resource()
 		r := &record{}
-		Expect(r.capture(live, desired, "manager")).To(Succeed())
+		Expect(r.capture(live, desired, desired, "manager")).To(Succeed())
 		newer := desired.DeepCopy()
 		newer.Object["data"] = map[string]interface{}{"key": "newer"}
-		Expect(r.capture(desired, newer, "manager")).To(Succeed())
+		Expect(r.capture(desired, newer, newer, "manager")).To(Succeed())
 		Expect(r.Fields).To(HaveLen(1))
 		Expect(r.Fields[0].Original).To(Equal(value{true, "original"}))
 	})
@@ -552,7 +584,7 @@ var _ = Describe("tracking changes", func() {
 		r := &record{Fields: []field{{Path: []string{"data", "key"}}}}
 		live, preview := resource(), resource()
 		preview.Object["data"] = "incompatible"
-		Expect(cierrors.IsRestorationConflictError(r.capture(live, preview, "manager"))).To(BeTrue())
+		Expect(cierrors.IsRestorationConflictError(r.capture(live, preview, preview, "manager"))).To(BeTrue())
 	})
 	It("uses managedFields to keep atomic maps together", func() {
 		live, preview := resource(), resource()
@@ -561,9 +593,51 @@ var _ = Describe("tracking changes", func() {
 		preview.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "manager", Operation: metav1.ManagedFieldsOperationApply,
 			FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:atomic":{}}}`)}}})
 		r := &record{}
-		Expect(r.capture(live, preview, "manager")).To(Succeed())
+		Expect(r.capture(live, preview, preview, "manager")).To(Succeed())
 		Expect(r.Fields).To(HaveLen(1))
 		Expect(r.Fields[0].Path).To(Equal([]string{"spec", "atomic"}))
+		Expect(r.capture(preview, preview, preview, "manager")).To(Succeed())
+		Expect(r.Fields[0].Retiring).To(BeFalse())
+	})
+	DescribeTable("retires omitted fields unless the API server introduced them",
+		func(implicit, rendered, retiring, stillImplicit bool) {
+			f := field{Path: []string{"spec", "value"}, Implicit: implicit}
+			desired := resource()
+			desired.Object["spec"] = map[string]interface{}{}
+			if rendered {
+				desired.Object["spec"] = map[string]interface{}{"value": "rendered"}
+			}
+			f.updateRetirement(desired)
+			Expect(f.Retiring).To(Equal(retiring))
+			Expect(f.Implicit).To(Equal(stillImplicit))
+		},
+		Entry("a rendered field the template omits", false, false, true, false),
+		Entry("a rendered field the template still renders", false, true, false, false),
+		Entry("an API-server value the template never renders", true, false, false, true),
+		Entry("an API-server value the template starts rendering", true, true, false, false),
+	)
+	It("marks values introduced by the API server as implicit", func() {
+		live := resource()
+		live.Object["spec"] = map[string]interface{}{}
+		preview := resource()
+		preview.Object["spec"] = map[string]interface{}{"sub": map[string]interface{}{"set": "ours", "defaulted": "server"}}
+		desired := resource()
+		desired.Object["spec"] = map[string]interface{}{"sub": map[string]interface{}{"set": "ours"}}
+		r := &record{}
+		Expect(r.capture(live, preview, desired, "manager")).To(Succeed())
+		Expect(r.Fields).To(ConsistOf(
+			HaveField("Path", []string{"spec", "sub", "defaulted"}),
+			HaveField("Path", []string{"spec", "sub", "set"}),
+		))
+		for _, f := range r.Fields {
+			Expect(f.Implicit).To(Equal(f.Path[2] == "defaulted"))
+			Expect(f.Retiring).To(BeFalse())
+		}
+		data, err := encodeRecord(r)
+		Expect(err).NotTo(HaveOccurred())
+		decoded, err := decodeRecord(data)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(decoded.Fields).To(Equal(r.Fields))
 	})
 	It("tracks introduced empty granular maps as parents", func() {
 		var fields []field
@@ -586,7 +660,7 @@ var _ = Describe("tracking changes", func() {
 		preview.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "manager", Operation: metav1.ManagedFieldsOperationApply,
 			FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:atomic":{}}}`)}}})
 		r := &record{}
-		Expect(r.capture(live, preview, "manager")).To(Succeed())
+		Expect(r.capture(live, preview, preview, "manager")).To(Succeed())
 		Expect(r.Fields).To(BeEmpty())
 		Expect(r.Parents).To(Equal([][]string{{"spec"}, {"spec", "atomic"}}))
 	})
@@ -597,7 +671,7 @@ var _ = Describe("tracking changes", func() {
 		live.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "inventory", Operation: metav1.ManagedFieldsOperationUpdate,
 			FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:atomic":{}}}`)}}})
 		r := &record{}
-		Expect(r.capture(live, preview, "manager")).To(Succeed())
+		Expect(r.capture(live, preview, preview, "manager")).To(Succeed())
 		Expect(r.Fields).To(Equal([]field{{Path: []string{"spec", "atomic"},
 			Original: value{true, map[string]interface{}{"key": "old"}}}}))
 		Expect(r.Parents).To(BeEmpty())
@@ -605,7 +679,7 @@ var _ = Describe("tracking changes", func() {
 	It("reports encoding failures while building a restoration patch", func() {
 		live, restored := resource(), resource()
 		restored.Object["bad"] = make(chan bool)
-		Expect(patchRestoration(context.Background(), nil, live, restored, "", nil)).To(MatchError(ContainSubstring("build restoration patch")))
+		Expect(patchRestoration(context.Background(), nil, live, restored, "", nil, nil)).To(MatchError(ContainSubstring("build restoration patch")))
 	})
 	It("guards restoration with resourceVersion and only tests the UID", func() {
 		obj := resource()
@@ -634,7 +708,7 @@ var _ = Describe("tracking changes", func() {
 				return inner.Patch(ctx, object, patch, opts...)
 			},
 		}).Build()
-		Expect(patchRestoration(context.Background(), c, obj, restored, "", nil)).To(Succeed())
+		Expect(patchRestoration(context.Background(), c, obj, restored, "", nil, nil)).To(Succeed())
 	})
 })
 
@@ -757,6 +831,43 @@ var _ = Describe("adoption guards", func() {
 		Entry("an externally removed ownership label", "unowned"),
 		Entry("fields restored by a baseline write", "tracked"),
 	)
+	It("validates field retirement without changing the persisted baseline or recovery record", func() {
+		Expect(Apply(ctx, c, instance, live, desired, "manager")).To(Succeed())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(live), live)).To(Succeed())
+		before := live.DeepCopy()
+		delete(desired.Object, "data")
+		validation := interceptor.NewClient(c, interceptor.Funcs{
+			Patch: func(ctx context.Context, inner client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				options := (&client.PatchOptions{}).ApplyOptions(opts)
+				if patch.Type() != types.JSONPatchType || len(options.DryRun) == 0 {
+					return inner.Patch(ctx, obj, patch, opts...)
+				}
+				// The fake client skips dry-run patches without populating the
+				// response. Apply to an isolated copy to model the API response.
+				preview := fake.NewClientBuilder().WithScheme(inner.Scheme()).WithObjects(before.DeepCopy()).Build()
+				options.DryRun = nil
+				err := preview.Patch(ctx, obj, patch, options)
+				obj.SetResourceVersion(before.GetResourceVersion())
+				return err
+			},
+		})
+		Expect(Validate(ctx, validation, instance, live.DeepCopy(), desired, "manager")).To(Succeed())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(live), live)).To(Succeed())
+		Expect(live.Object).To(Equal(before.Object))
+	})
+	It("releases ownership acquired by committed field retirement", func() {
+		Expect(Apply(ctx, c, instance, live, desired, "manager")).To(Succeed())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(live), live)).To(Succeed())
+		delete(desired.Object, "data")
+		Expect(Apply(ctx, c, instance, live, desired, "manager")).To(Succeed())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(live), live)).To(Succeed())
+		Expect(live.Object["data"]).To(Equal(map[string]interface{}{"key": "new"}))
+		Expect(HasRecord(live)).To(BeTrue())
+		inventory := resource()
+		inventory.Object["data"] = map[string]interface{}{"key": "after-retirement"}
+		//nolint:staticcheck // Neither applying nor restoration ownership may block inventory.
+		Expect(c.Patch(ctx, inventory, client.Apply, client.FieldOwner("inventory"))).To(Succeed())
+	})
 	DescribeTable("rejects another CI before applying", func(name, namespace string) {
 		Expect(Apply(ctx, c, instance, live, desired, "manager")).To(Succeed())
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(live), live)).To(Succeed())
@@ -769,6 +880,46 @@ var _ = Describe("adoption guards", func() {
 		Entry("different name", "other", "test"),
 		Entry("different namespace", "cluster", "other"),
 	)
+	It("finishes interrupted retirement despite a later change before applying again", func() {
+		Expect(Apply(ctx, c, instance, live, desired, "manager")).To(Succeed())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(live), live)).To(Succeed())
+		r, err := readRecord(live)
+		Expect(err).NotTo(HaveOccurred())
+		for i := range r.Fields {
+			if slices.Equal(r.Fields[i].Path, []string{"data", "key"}) {
+				r.Fields[i].Retiring = true
+			}
+		}
+		Expect(r.write(live)).To(Succeed())
+		live.Object["data"] = map[string]interface{}{"key": "external"}
+		Expect(c.Update(ctx, live)).To(Succeed())
+		// The pending retirement must complete before the apply request, so the
+		// persisted object already has the baseline and no retiring entry by then.
+		applies := 0
+		ordered := interceptor.NewClient(c, interceptor.Funcs{
+			Patch: func(ctx context.Context, inner client.WithWatch, obj client.Object, patch client.Patch,
+				opts ...client.PatchOption) error {
+				if patch.Type() == types.ApplyPatchType && len((&client.PatchOptions{}).ApplyOptions(opts).DryRun) == 0 {
+					applies++
+					if applies == 1 {
+						stored := resource()
+						Expect(inner.Get(ctx, client.ObjectKeyFromObject(stored), stored)).To(Succeed())
+						Expect(stored.Object["data"]).To(Equal(map[string]interface{}{"key": "new"}))
+						pending, err := readRecord(stored)
+						Expect(err).NotTo(HaveOccurred())
+						Expect(pending.Fields).NotTo(ContainElement(HaveField("Path", Equal([]string{"data", "key"}))))
+					}
+				}
+				return inner.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		Expect(Apply(ctx, ordered, instance, live, desired, "manager")).To(Succeed())
+		Expect(applies).To(BeNumerically(">=", 1))
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(live), live)).To(Succeed())
+		Expect(live.Object["data"]).To(Equal(map[string]interface{}{"key": "desired"}))
+		Expect(Restore(ctx, c, instance, live)).To(Succeed())
+		Expect(live.Object["data"]).To(Equal(map[string]interface{}{"key": "new"}))
+	})
 	It("leaves the resource unchanged if the apply preview fails", func() {
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(live), live)).To(Succeed())
 		before := live.DeepCopy()
@@ -873,70 +1024,30 @@ var _ = Describe("recovery record validation", func() {
 	})
 })
 
-var _ = Describe("recovery record validation", func() {
-	var (
-		obj      *unstructured.Unstructured
-		instance *v1alpha1.ClusterInstance
-		r        *record
-	)
-	BeforeEach(func() {
-		obj = resource()
-		obj.SetLabels(map[string]string{ci.OwnedByLabel: "test_cluster"})
-		instance = &v1alpha1.ClusterInstance{ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "test", UID: "ci-uid"}}
-		r = &record{Owner: "test_cluster", APIVersion: "v1", Fields: []field{
-			{Path: []string{"data", "key"}, Original: value{true, "old"}},
-			{Path: []string{"metadata", "labels", ci.OwnedByLabel}, Original: value{}},
-		}, Parents: [][]string{{"metadata", "labels"}}}
-	})
-	readOwned := func() error {
-		decoded, err := readRecord(obj)
-		if err != nil {
-			return err
-		}
-		return decoded.checkOwner(instance, obj)
-	}
-	It("writes a record and adoption marker that read back unchanged", func() {
-		Expect(r.write(obj)).To(Succeed())
-		Expect(HasRecord(obj)).To(BeTrue())
-		Expect(obj.GetAnnotations()).To(HaveKeyWithValue(AdoptedAnnotation, "true"))
-		decoded, err := readRecord(obj)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(decoded).To(Equal(r))
-		Expect(readOwned()).To(Succeed())
-	})
-	DescribeTable("rejects recovery data that cannot be trusted",
-		func(mutate func(*record)) {
-			mutate(r)
-			Expect(r.write(obj)).To(Succeed())
-			Expect(cierrors.IsRestorationConflictError(readOwned())).To(BeTrue())
+var _ = Describe("retiring emptied parent maps", func() {
+	DescribeTable("removes only emptied maps of retired fields that the template no longer renders",
+		func(retired []string, rendersExtra bool, kept [][]string) {
+			restored := resource()
+			restored.Object["spec"] = map[string]interface{}{
+				"extra": map[string]interface{}{}, "other": map[string]interface{}{}, "atomic": map[string]interface{}{"a": "x"},
+			}
+			desired := resource()
+			if rendersExtra {
+				desired.Object["spec"] = map[string]interface{}{"extra": map[string]interface{}{}}
+			}
+			parents := [][]string{{"spec", "extra"}, {"spec", "other"}, {"spec", "atomic"}}
+			Expect(retireEmptyParents(restored, desired, parents, []field{{Path: retired, Retiring: true}})).To(ConsistOf(kept))
+			// Every parent starts present, so exactly the kept ones must remain on the object.
+			for _, p := range parents {
+				wantKept := slices.ContainsFunc(kept, func(k []string) bool { return slices.Equal(k, p) })
+				Expect(at(restored.Object, p).Present).To(Equal(wantKept), pointer(p))
+			}
 		},
-		Entry("missing owner", func(r *record) { r.Owner = "" }),
-		Entry("another CI", func(r *record) { r.Owner = "test_other" }),
-		Entry("another namespace", func(r *record) { r.Owner = "other_cluster" }),
-		Entry("API group change", func(r *record) { r.APIVersion = "other.io/v2" }),
-		Entry("missing API version", func(r *record) { r.APIVersion = "" }),
-		Entry("invalid API version", func(r *record) { r.APIVersion = "group/v1/invalid" }),
-		Entry("system metadata", func(r *record) { r.Fields[0].Path = []string{"metadata", "finalizers"} }),
-		Entry("status", func(r *record) { r.Fields[0].Path = []string{"status", "ready"} }),
-		Entry("root", func(r *record) { r.Fields[0].Path = nil }),
-		Entry("recursive record", func(r *record) { r.Fields[0].Path = []string{"metadata", "annotations", Annotation} }),
-		Entry("overlapping fields", func(r *record) { r.Fields = append(r.Fields, field{Path: []string{"data"}}) }),
-		Entry("invalid parent", func(r *record) { r.Parents = [][]string{{"metadata", "uid"}} }),
+		Entry("the emptied parent of the retired field", []string{"spec", "extra", "key"}, false,
+			[][]string{{"spec", "other"}, {"spec", "atomic"}}),
+		Entry("an emptied parent the template still renders", []string{"spec", "extra", "key"}, true,
+			[][]string{{"spec", "extra"}, {"spec", "other"}, {"spec", "atomic"}}),
+		Entry("a field outside every recorded parent", []string{"spec", "nullable"}, false,
+			[][]string{{"spec", "extra"}, {"spec", "other"}, {"spec", "atomic"}}),
 	)
-	It("detects missing and malformed recovery annotations", func() {
-		for _, annotations := range []map[string]string{
-			{AdoptedAnnotation: "true"}, {Annotation: "{"}, {Annotation: "null"}, {Annotation: `{"version":3}`},
-		} {
-			obj.SetAnnotations(annotations)
-			Expect(HasRecord(obj)).To(BeTrue())
-			Expect(cierrors.IsRestorationConflictError(readOwned())).To(BeTrue())
-		}
-	})
-	It("refuses templates supplying internal annotations", func() {
-		Expect(r.write(obj)).To(Succeed())
-		Expect(ValidateTemplate(obj)).NotTo(Succeed())
-		obj.SetAnnotations(nil)
-		Expect(ValidateTemplate(obj)).To(Succeed())
-		Expect(HasRecord(obj)).To(BeFalse())
-	})
 })

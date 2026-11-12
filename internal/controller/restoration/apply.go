@@ -36,35 +36,43 @@ import (
 // Apply preserves recovery data and desired fields in the same SSA request. A
 // dry-run computes the API representation (defaults and schema-aware merges);
 // the resource version binds both requests to the original observation.
+// Fields omitted from the template are then restored to their original values.
 func Apply(ctx context.Context, c client.Client, instance *v1alpha1.ClusterInstance,
 	live, desired *unstructured.Unstructured, manager string,
 ) error {
 	adopting := !HasRecord(live)
-	prepared, r, err := applyWithRecovery(ctx, c, instance, live, desired, manager)
+	prepared, r, err := applyWithRecovery(ctx, c, instance, live, desired, manager, nil)
 	if err != nil {
 		return err
 	}
 	if adopting {
 		logger(ctx, prepared).Info("Adopted pre-existing resource with a recovery record", "fields", len(r.Fields))
 	}
-	return nil
+	return restoreRetiredFields(ctx, c, prepared, desired, r, manager)
 }
 
 // Validate accepts an ordinary client and previews the adopted-resource update
-// without persisting it.
+// without persisting it. Field retirement is validated against the original live
+// object because the preceding SSA preview is not persisted.
 func Validate(ctx context.Context, c client.Client, instance *v1alpha1.ClusterInstance,
 	live, desired *unstructured.Unstructured, manager string,
 ) error {
 	c = client.NewDryRunClient(c)
 	// Nothing is persisted, so operation logs would misreport the resource state.
 	ctx = ctrllog.IntoContext(ctx, logr.Discard())
-	_, _, err := applyWithRecovery(ctx, c, instance, live, desired, manager)
-	return err
+	original := live.DeepCopy()
+	prepared, r, err := applyWithRecovery(ctx, c, instance, live, desired, manager, original)
+	if err != nil {
+		return err
+	}
+	return restoreRetiredFieldsFromPreview(ctx, c, prepared, original, desired, r, manager)
 }
 
 // applyWithRecovery runs the adoption sequence for one reconcile:
 //
-//  1. prepareRecord validates any existing record or starts a new one.
+//  1. prepareRecord validates any existing record, or starts a new one, and
+//     finishes field retirement left pending by an interrupted reconcile. That
+//     may update live to a newer persisted version.
 //  2. The SSA request is built from the template and guarded by live's
 //     resourceVersion and UID. The current record is attached so the dry-run
 //     also accounts for the annotation, such as its size and any admission
@@ -77,10 +85,10 @@ func Validate(ctx context.Context, c client.Client, instance *v1alpha1.ClusterIn
 //     field, because admission may treat the real request differently from
 //     its dry-run. Changes at untracked paths are not compared.
 //
-// Validate supplies a dry-run client, so every step is only previewed and the
-// persisted resource is left unchanged.
+// Validate supplies a dry-run client, so every step, including retirement, is
+// only previewed and the persisted resource is left unchanged.
 func applyWithRecovery(ctx context.Context, c client.Client, instance *v1alpha1.ClusterInstance,
-	live, desired *unstructured.Unstructured, manager string,
+	live, desired *unstructured.Unstructured, manager string, validationBase *unstructured.Unstructured,
 ) (*unstructured.Unstructured, *record, error) {
 	if !live.GetDeletionTimestamp().IsZero() {
 		return nil, nil, conflict(live, "resource is already being deleted")
@@ -90,15 +98,34 @@ func applyWithRecovery(ctx context.Context, c client.Client, instance *v1alpha1.
 			return nil, nil, fmt.Errorf("adopted resource templates must not manage %s", pointer(path))
 		}
 	}
-	r, err := prepareRecord(instance, live, manager)
+	r, err := prepareRecord(ctx, c, instance, live, desired, manager)
 	if err != nil {
 		return nil, nil, err
+	}
+	if validationBase != nil && HasRecord(validationBase) {
+		// During validation prepareRecord only previewed finishing pending
+		// retirement, so the persisted record still lists those fields and
+		// SiteConfig still owns them. Keep tracking them in this preview, so
+		// their retirement is previewed again against validationBase, the
+		// persisted object, by Validate.
+		pending, err := readRecord(validationBase)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, f := range pending.Fields {
+			if f.Retiring && !renders(desired, f.Path) {
+				r.Fields = append(r.Fields, f)
+			}
+		}
 	}
 	prepared := desired.DeepCopy()
 	prepared.SetResourceVersion(live.GetResourceVersion())
 	// Unlike resourceVersion alone, UID also prevents SSA create-on-update
 	// from recreating a deleted resource with stale adoption metadata.
 	prepared.SetUID(live.GetUID())
+	if err := r.prepareRetirement(live, desired, prepared, manager); err != nil {
+		return nil, nil, err
+	}
 	if err := r.write(prepared); err != nil {
 		return nil, nil, err
 	}
@@ -113,7 +140,7 @@ func applyWithRecovery(ctx context.Context, c client.Client, instance *v1alpha1.
 	}
 	// capture compares the preview with live, not with the template: the
 	// template is partial and says nothing about fields it does not render.
-	if err := r.capture(live, preview, manager); err != nil {
+	if err := r.capture(live, preview, desired, manager); err != nil {
 		return nil, nil, err
 	}
 	if err := r.write(prepared); err != nil {
@@ -159,7 +186,10 @@ func verifyRecoveryMarkers(sent, response *unstructured.Unstructured, stage stri
 }
 
 // prepareRecord starts a new recovery record or validates an existing one.
-func prepareRecord(instance *v1alpha1.ClusterInstance, live *unstructured.Unstructured, manager string,
+// Before another apply, it finishes interrupted field retirement using the
+// supplied client.
+func prepareRecord(ctx context.Context, c client.Client, instance *v1alpha1.ClusterInstance,
+	live, desired *unstructured.Unstructured, manager string,
 ) (*record, error) {
 	if HasRecord(live) {
 		r, err := readRecord(live)
@@ -167,6 +197,12 @@ func prepareRecord(instance *v1alpha1.ClusterInstance, live *unstructured.Unstru
 			return nil, err
 		}
 		if err := r.checkOwner(instance, live); err != nil {
+			return nil, err
+		}
+		// Finish retirement an interrupted reconcile left pending. On success
+		// live is updated to the committed version, which then guards the SSA
+		// requests that follow.
+		if err := restoreRetiredFields(ctx, c, live, desired, r, manager); err != nil {
 			return nil, err
 		}
 		r.Manager = manager
@@ -177,15 +213,15 @@ func prepareRecord(instance *v1alpha1.ClusterInstance, live *unstructured.Unstru
 }
 
 // capture records the SSA preview's changes while preserving the first original
-// value for each tracked field. It tracks atomic maps as units to match SSA
-// replacement behavior.
-func (r *record) capture(live, preview *unstructured.Unstructured, manager string) error {
+// value for each tracked field. It marks omitted fields for retirement and
+// tracks atomic maps as units to match SSA replacement behavior.
+func (r *record) capture(live, preview, desired *unstructured.Unstructured, manager string) error {
 	var differences []field
 	var parents [][]string
 	changes(content(live), content(preview), nil, &differences, &parents)
 	// SSA fieldsets identify atomic maps; restore them as a unit just like
-	// lists. Treating their children independently would record an atomic
-	// replacement as several unrelated field changes.
+	// lists. Treating their children independently would misinterpret an
+	// atomic replacement as several template omissions on the next apply.
 	// The original ownership also identifies atomic maps emptied by this
 	// apply, whose empty preview fieldsets would otherwise be ambiguous.
 	atomic := append(atomicMaps(preview, manager), atomicMaps(live, "")...)
@@ -197,6 +233,9 @@ func (r *record) capture(live, preview *unstructured.Unstructured, manager strin
 		differences = slices.DeleteFunc(differences, func(f field) bool { return prefix(p, f.Path) })
 		parents = slices.DeleteFunc(parents, func(parent []string) bool { return prefix(p, parent) })
 		differences = append(differences, field{Path: p, Original: before})
+	}
+	for i := range r.Fields {
+		r.Fields[i].updateRetirement(desired)
 	}
 	// Fields already tracked keep their first original value: a later change
 	// to the same field, or inside a tracked list or atomic map, is covered by
@@ -216,6 +255,15 @@ func (r *record) capture(live, preview *unstructured.Unstructured, manager strin
 		if covered {
 			continue
 		}
+		// An initially equal value has no baseline yet. If other owners
+		// relinquished it, this omission may be our first actual mutation.
+		// Restore it immediately, just like a previously tracked omission.
+		// A value the template does not render and this manager does not own
+		// was supplied by the API server, such as a default or an admission
+		// mutation. It is restored with the rest of the resource but never
+		// retired, since removing it would only reintroduce it.
+		changed.Implicit = !renders(desired, changed.Path) && !ownsPath(live, manager, changed.Path)
+		changed.updateRetirement(desired)
 		r.Fields = append(r.Fields, changed)
 	}
 	for _, p := range parents {
@@ -253,6 +301,21 @@ func ownsPath(obj *unstructured.Unstructured, manager string, path []string) boo
 		}
 	}
 	return false
+}
+
+// renders reports whether the template still supplies a field.
+func renders(desired *unstructured.Unstructured, path []string) bool {
+	return at(desired.Object, path).Present
+}
+
+// updateRetirement marks a tracked field for retirement when the template stops
+// rendering it. A field the template renders is no longer implicit, so a later
+// omission retires it like any other rendered field.
+func (f *field) updateRetirement(desired *unstructured.Unstructured) {
+	if renders(desired, f.Path) {
+		f.Implicit = false
+	}
+	f.Retiring = !f.Implicit && !renders(desired, f.Path)
 }
 
 // atomicMaps finds recoverable maps owned as whole values in the manager's SSA

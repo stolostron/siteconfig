@@ -134,6 +134,35 @@ func TestRenderedResourceIntegration(t *testing.T) {
 		g.Expect(ci.GetOwner(live)).To(BeEmpty())
 		g.Expect(restoration.HasRecord(live)).To(BeFalse())
 	})
+	t.Run("retires fields another controller has changed or already restored", func(t *testing.T) {
+		g := NewWithT(t)
+		original := configMap("already-restored-omissions", map[string]interface{}{"changed": "old", "active": "before"})
+		g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+		desired := configMap(original.GetName(), map[string]interface{}{"changed": "new", "added": "ours", "active": "after"})
+		apply(g, desired)
+		live := read(g, original)
+		base := live.DeepCopy()
+		g.Expect(unstructured.SetNestedField(live.Object, "external", "data", "changed")).To(Succeed())
+		unstructured.RemoveNestedField(live.Object, "data", "added")
+		g.Expect(c.Patch(ctx, live, client.MergeFrom(base), client.FieldOwner("other-controller"))).To(Succeed())
+		desired.Object["data"] = map[string]interface{}{"active": "after"}
+		beforeValidation := read(g, original)
+		_, err := validateRenderedObject(ctx, c, log, instance, *desired)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(read(g, original).Object).To(Equal(beforeValidation.Object))
+		apply(g, desired)
+		live = read(g, original)
+		g.Expect(live.Object["data"]).To(Equal(map[string]interface{}{"changed": "old", "active": "after"}))
+		g.Expect(restoration.HasRecord(live)).To(BeTrue())
+		// Once retired, another controller may change the released field again.
+		base = live.DeepCopy()
+		g.Expect(unstructured.SetNestedField(live.Object, "external", "data", "changed")).To(Succeed())
+		g.Expect(c.Patch(ctx, live, client.MergeFrom(base), client.FieldOwner("other-controller"))).To(Succeed())
+		restore(g, desired)
+		live = read(g, original)
+		g.Expect(live.Object["data"]).To(Equal(map[string]interface{}{"changed": "external", "active": "before"}))
+		g.Expect(restoration.HasRecord(live)).To(BeFalse())
+	})
 	t.Run("repeated forced applies retain originals and capture newly touched fields", func(t *testing.T) {
 		g := NewWithT(t)
 		original := configMap("repeated", map[string]interface{}{"changed": "old", "later": "initial"})
@@ -150,6 +179,54 @@ func TestRenderedResourceIntegration(t *testing.T) {
 		g.Expect(read(g, desired).Object["data"]).To(Equal(desired.Object["data"]))
 		restore(g, desired)
 		g.Expect(read(g, original).Object["data"]).To(Equal(map[string]interface{}{"changed": "old", "later": "before-first-touch"}))
+	})
+	t.Run("template omissions restore fields immediately and release them", func(t *testing.T) {
+		g := NewWithT(t)
+		original := configMap("omitted", map[string]interface{}{"changed": "old"})
+		g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+		desired := configMap("omitted", map[string]interface{}{"changed": "new", "added": "ours"})
+		apply(g, desired)
+		delete(desired.Object, "data")
+		beforeValidation := read(g, original)
+		_, err := validateRenderedObject(ctx, c, log, instance, *desired)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(read(g, original).Object).To(Equal(beforeValidation.Object))
+		apply(g, desired)
+		g.Expect(read(g, original).Object["data"]).To(Equal(map[string]interface{}{"changed": "old"}))
+		live := read(g, original)
+		g.Expect(restoration.HasRecord(live)).To(BeTrue())
+		g.Expect(ci.GetOwner(live)).To(Equal("restoration-test_cluster"))
+		base := live.DeepCopy()
+		live.Object["data"] = map[string]interface{}{"changed": "external-after-release"}
+		g.Expect(c.Patch(ctx, live, client.MergeFrom(base), client.FieldOwner("other-controller"))).To(Succeed())
+		apply(g, desired)
+		restore(g, desired)
+		g.Expect(read(g, original).Object["data"]).To(Equal(map[string]interface{}{"changed": "external-after-release"}))
+	})
+	t.Run("interrupted field retirement resumes before the next apply", func(t *testing.T) {
+		g := NewWithT(t)
+		original := configMap("interrupted", map[string]interface{}{"changed": "old"})
+		g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+		desired := configMap("interrupted", map[string]interface{}{"changed": "new"})
+		apply(g, desired)
+		delete(desired.Object, "data")
+		interrupted := interceptor.NewClient(c, interceptor.Funcs{
+			Patch: func(ctx context.Context, inner client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if patch.Type() == types.JSONPatchType {
+					return fmt.Errorf("stopped after SSA")
+				}
+				return inner.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		_, err := applyRenderedObject(ctx, interrupted, log, instance, *desired)
+		g.Expect(err).To(MatchError(ContainSubstring("stopped after SSA")))
+		beforeValidation := read(g, original)
+		_, err = validateRenderedObject(ctx, c, log, instance, *desired)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(read(g, original).Object).To(Equal(beforeValidation.Object))
+		apply(g, desired)
+		g.Expect(read(g, original).Object["data"]).To(Equal(map[string]interface{}{"changed": "old"}))
+		restore(g, desired)
 	})
 	t.Run("restores the baseline over another controller's tracked-field changes", func(t *testing.T) {
 		g := NewWithT(t)
@@ -183,6 +260,24 @@ func TestRenderedResourceIntegration(t *testing.T) {
 		_, err := validateRenderedObject(ctx, c, log, instance, *desired)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(read(g, original).Object).To(Equal(before.Object))
+	})
+	t.Run("restoration validation with an ordinary client does not adopt or retire fields", func(t *testing.T) {
+		g := NewWithT(t)
+		original := configMap("validate-restoration", map[string]interface{}{"key": "original"})
+		g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+		desired := configMap("validate-restoration", map[string]interface{}{"key": "desired"})
+		desired.SetLabels(map[string]string{ci.OwnedByLabel: ci.GenerateOwnedByLabelValue(instance.Namespace, instance.Name)})
+		before := read(g, original)
+		g.Expect(restoration.Validate(ctx, c, instance, before.DeepCopy(), desired, ClusterInstanceFieldManager)).To(Succeed())
+		g.Expect(read(g, original).Object).To(Equal(before.Object))
+
+		apply(g, desired)
+		delete(desired.Object, "data")
+		before = read(g, original)
+		g.Expect(restoration.Validate(ctx, c, instance, before.DeepCopy(), desired, ClusterInstanceFieldManager)).To(Succeed())
+		g.Expect(read(g, original).Object).To(Equal(before.Object))
+		apply(g, desired)
+		g.Expect(read(g, original).Object["data"]).To(Equal(original.Object["data"]))
 	})
 	t.Run("CRD defaults, nulls, atomic maps and associative lists", func(t *testing.T) {
 		g := NewWithT(t)
@@ -249,6 +344,251 @@ func TestRenderedResourceIntegration(t *testing.T) {
 		g.Expect(live.Object["spec"]).To(Equal(map[string]interface{}{"nullable": "external", "mode": "auto", "count": int64(1)}))
 		g.Expect(restoration.HasRecord(live)).To(BeFalse())
 		g.Expect(ci.GetOwner(live)).To(BeEmpty())
+	})
+	t.Run("API-server defaults in an introduced object are not retired by later reconciles", func(t *testing.T) {
+		g := NewWithT(t)
+		original := &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "restoration.siteconfig.test/v1", "kind": "Widget",
+			"metadata": map[string]interface{}{"name": "introduced-defaults", "namespace": instance.Namespace},
+			"spec":     map[string]interface{}{"mode": "original"},
+		}}
+		g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+		initialSpec := read(g, original).Object["spec"]
+		desired := original.DeepCopy()
+		desired.SetResourceVersion("")
+		desired.SetManagedFields(nil)
+		desired.Object["spec"] = map[string]interface{}{"sub": map[string]interface{}{"set": "ours"}}
+		for range 3 {
+			apply(g, desired)
+		}
+		live := read(g, original)
+		g.Expect(live.Object["spec"]).To(HaveKeyWithValue("sub",
+			map[string]interface{}{"set": "ours", "defaulted": "server"}))
+		g.Expect(live.GetAnnotations()[restoration.Annotation]).NotTo(ContainSubstring(`"retiring"`))
+		restore(g, desired)
+		g.Expect(read(g, original).Object["spec"]).To(Equal(initialSpec))
+	})
+	widget := func(name string, spec map[string]interface{}) *unstructured.Unstructured {
+		obj := &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "restoration.siteconfig.test/v1", "kind": "Widget",
+			"metadata": map[string]interface{}{"name": name, "namespace": instance.Namespace},
+		}}
+		if spec != nil {
+			obj.Object["spec"] = spec
+		}
+		return obj
+	}
+	t.Run("retiring a defaulted field accepts the default the API server restores", func(t *testing.T) {
+		g := NewWithT(t)
+		original := widget("retired-default", nil)
+		g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+		apply(g, widget(original.GetName(), map[string]interface{}{
+			"extra": map[string]interface{}{"included": "managed"}, "mode": "custom",
+		}))
+		// Omitting mode retires it. Its original is absent, but spec stays, so
+		// the API server defaults it again; that is accepted as restored.
+		desired := widget(original.GetName(), map[string]interface{}{"extra": map[string]interface{}{"included": "managed"}})
+		_, err := validateRenderedObject(ctx, c, log, instance, *desired)
+		g.Expect(err).NotTo(HaveOccurred())
+		apply(g, desired)
+		live := read(g, original)
+		g.Expect(live.Object["spec"]).To(HaveKeyWithValue("mode", "auto"))
+		g.Expect(live.GetAnnotations()[restoration.Annotation]).NotTo(ContainSubstring(`"/spec/mode"`))
+		apply(g, desired)
+		restore(g, desired)
+		live = read(g, original)
+		g.Expect(live.Object["spec"]).NotTo(HaveKey("extra"))
+		g.Expect(restoration.HasRecord(live)).To(BeFalse())
+	})
+	t.Run("retirement keeps maps the template still renders", func(t *testing.T) {
+		g := NewWithT(t)
+		for _, mapField := range []string{"extra", "settings"} {
+			original := widget("retire-keeps-"+mapField, map[string]interface{}{"mode": "original"})
+			g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+			initialSpec := read(g, original).Object["spec"]
+			apply(g, widget(original.GetName(), map[string]interface{}{mapField: map[string]interface{}{}, "nullable": "set"}))
+			// The atomic map is filled in after being introduced empty.
+			rendered := map[string]interface{}{}
+			if mapField == "settings" {
+				rendered = map[string]interface{}{"key": "value"}
+				apply(g, widget(original.GetName(), map[string]interface{}{mapField: rendered, "nullable": "set"}))
+			}
+			// Retiring the unrelated nullable field must not delete the map.
+			desired := widget(original.GetName(), map[string]interface{}{mapField: rendered})
+			apply(g, desired)
+			g.Expect(read(g, original).Object["spec"]).To(HaveKeyWithValue(mapField, rendered))
+			restore(g, desired)
+			g.Expect(read(g, original).Object["spec"]).To(Equal(initialSpec))
+		}
+	})
+	t.Run("retiring an introduced empty map removes it", func(t *testing.T) {
+		g := NewWithT(t)
+		for _, mapField := range []string{"extra", "settings"} {
+			original := widget("retire-empty-"+mapField, map[string]interface{}{"mode": "original"})
+			g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+			initialSpec := read(g, original).Object["spec"]
+			apply(g, widget(original.GetName(), map[string]interface{}{mapField: map[string]interface{}{}, "nullable": "set"}))
+			g.Expect(read(g, original).Object["spec"]).To(HaveKey(mapField))
+			desired := widget(original.GetName(), map[string]interface{}{"nullable": "set"})
+			apply(g, desired)
+			g.Expect(read(g, original).Object["spec"]).NotTo(HaveKey(mapField))
+			restore(g, desired)
+			g.Expect(read(g, original).Object["spec"]).To(Equal(initialSpec))
+		}
+	})
+	t.Run("retiring an introduced atomic map that was filled in removes it", func(t *testing.T) {
+		g := NewWithT(t)
+		original := widget("retire-filled-settings", map[string]interface{}{"mode": "original"})
+		g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+		initialSpec := read(g, original).Object["spec"]
+		apply(g, widget(original.GetName(), map[string]interface{}{"settings": map[string]interface{}{}, "nullable": "set"}))
+		apply(g, widget(original.GetName(), map[string]interface{}{
+			"settings": map[string]interface{}{"key": "value"}, "nullable": "set",
+		}))
+		desired := widget(original.GetName(), map[string]interface{}{"nullable": "set"})
+		apply(g, desired)
+		g.Expect(read(g, original).Object["spec"]).NotTo(HaveKey("settings"))
+		restore(g, desired)
+		g.Expect(read(g, original).Object["spec"]).To(Equal(initialSpec))
+	})
+	t.Run("a retirement retry keeps a newer value in an initially equal field another manager owns", func(t *testing.T) {
+		g := NewWithT(t)
+		original := configMap("retire-retry-co-owned", map[string]interface{}{"key": "same", "changed": "old"})
+		g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+		apply(g, configMap(original.GetName(), map[string]interface{}{"key": "same", "changed": "new", "active": "ours"}))
+		// The changed field still needs a retirement patch, which is interrupted.
+		desired := configMap(original.GetName(), map[string]interface{}{"active": "ours"})
+		interrupted := interceptor.NewClient(c, interceptor.Funcs{
+			Patch: func(ctx context.Context, inner client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if patch.Type() == types.JSONPatchType {
+					return fmt.Errorf("stopped after SSA")
+				}
+				return inner.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		_, err := applyRenderedObject(ctx, interrupted, log, instance, *desired)
+		g.Expect(err).To(MatchError(ContainSubstring("stopped after SSA")))
+		live := read(g, original)
+		g.Expect(unstructured.SetNestedField(live.Object, "next", "data", "key")).To(Succeed())
+		g.Expect(c.Update(ctx, live, client.FieldOwner("inventory"))).To(Succeed())
+		apply(g, desired)
+		g.Expect(read(g, original).Object["data"]).To(Equal(map[string]interface{}{"key": "next", "changed": "old", "active": "ours"}))
+		restore(g, desired)
+		g.Expect(read(g, original).Object["data"]).To(Equal(map[string]interface{}{"key": "next", "changed": "old"}))
+	})
+	t.Run("retiring an initially equal associative list keeps entries only SiteConfig owns", func(t *testing.T) {
+		g := NewWithT(t)
+		original := widget("retire-shared-list", map[string]interface{}{"mode": "original"})
+		g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+		entryA := map[string]interface{}{"name": "a", "target": "x"}
+		entryB := map[string]interface{}{"name": "b", "target": "y"}
+		both := []interface{}{entryA, entryB}
+		other := widget(original.GetName(), map[string]interface{}{"interfaces": both})
+		g.Expect(c.Patch(ctx, other.DeepCopy(), client.Apply, client.FieldOwner("other-controller"))).To(Succeed())
+		apply(g, widget(original.GetName(), map[string]interface{}{"mode": "ours", "interfaces": both}))
+		// The other manager drops entry b, which SiteConfig alone now owns, so
+		// omitting the list makes SSA remove b. Capture must save the list first.
+		other = widget(original.GetName(), map[string]interface{}{"interfaces": []interface{}{entryA}})
+		g.Expect(c.Patch(ctx, other.DeepCopy(), client.Apply, client.FieldOwner("other-controller"))).To(Succeed())
+		desired := widget(original.GetName(), map[string]interface{}{"mode": "ours"})
+		apply(g, desired)
+		g.Expect(read(g, original).Object["spec"]).To(HaveKeyWithValue("interfaces", both))
+		restore(g, desired)
+		spec := read(g, original).Object["spec"]
+		g.Expect(spec).To(HaveKeyWithValue("interfaces", both))
+		g.Expect(spec).To(HaveKeyWithValue("mode", "original"))
+	})
+	t.Run("a retirement retry restores an introduced map another writer changed", func(t *testing.T) {
+		g := NewWithT(t)
+		for _, tc := range []struct {
+			mapField string
+			want     interface{}
+		}{
+			// Entries another writer added to a granular map survive.
+			{"extra", map[string]interface{}{"other": "keep"}},
+			// An atomic map is restored as a unit, so it is removed.
+			{"settings", nil},
+		} {
+			original := widget("retire-retry-"+tc.mapField, map[string]interface{}{"mode": "original"})
+			g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+			apply(g, widget(original.GetName(), map[string]interface{}{tc.mapField: map[string]interface{}{}, "nullable": "set"}))
+			desired := widget(original.GetName(), map[string]interface{}{"nullable": "set"})
+			interrupted := interceptor.NewClient(c, interceptor.Funcs{
+				Patch: func(ctx context.Context, inner client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if patch.Type() == types.JSONPatchType {
+						return fmt.Errorf("stopped after SSA")
+					}
+					return inner.Patch(ctx, obj, patch, opts...)
+				},
+			})
+			_, err := applyRenderedObject(ctx, interrupted, log, instance, *desired)
+			g.Expect(err).To(MatchError(ContainSubstring("stopped after SSA")))
+			live := read(g, original)
+			g.Expect(unstructured.SetNestedField(live.Object, "keep", "spec", tc.mapField, "other")).To(Succeed())
+			g.Expect(c.Update(ctx, live, client.FieldOwner("other-controller"))).To(Succeed())
+			apply(g, desired)
+			spec := read(g, original).Object["spec"].(map[string]interface{})
+			if tc.want == nil {
+				g.Expect(spec).NotTo(HaveKey(tc.mapField))
+			} else {
+				g.Expect(spec).To(HaveKeyWithValue(tc.mapField, tc.want))
+			}
+			restore(g, desired)
+			spec = read(g, original).Object["spec"].(map[string]interface{})
+			if tc.want == nil {
+				g.Expect(spec).NotTo(HaveKey(tc.mapField))
+			} else {
+				g.Expect(spec).To(HaveKeyWithValue(tc.mapField, tc.want))
+			}
+		}
+	})
+	t.Run("cleanup removes entries SiteConfig rendered into a map whose retirement was interrupted", func(t *testing.T) {
+		g := NewWithT(t)
+		original := widget("retire-rerender-extra", map[string]interface{}{"mode": "original"})
+		g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+		initialSpec := read(g, original).Object["spec"]
+		apply(g, widget(original.GetName(), map[string]interface{}{"extra": map[string]interface{}{}, "nullable": "set"}))
+		interrupted := interceptor.NewClient(c, interceptor.Funcs{
+			Patch: func(ctx context.Context, inner client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if patch.Type() == types.JSONPatchType {
+					return fmt.Errorf("stopped after SSA")
+				}
+				return inner.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		_, err := applyRenderedObject(ctx, interrupted, log, instance,
+			*widget(original.GetName(), map[string]interface{}{"nullable": "set"}))
+		g.Expect(err).To(MatchError(ContainSubstring("stopped after SSA")))
+		desired := widget(original.GetName(), map[string]interface{}{
+			"extra": map[string]interface{}{"ours": "rendered"}, "nullable": "set",
+		})
+		apply(g, desired)
+		g.Expect(read(g, original).Object["spec"]).To(HaveKeyWithValue("extra", map[string]interface{}{"ours": "rendered"}))
+		restore(g, desired)
+		g.Expect(read(g, original).Object["spec"]).To(Equal(initialSpec))
+	})
+	t.Run("retiring an introduced map's entries keeps entries another writer added", func(t *testing.T) {
+		g := NewWithT(t)
+		original := widget("retired-map-ownership", map[string]interface{}{})
+		g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
+		apply(g, widget(original.GetName(), map[string]interface{}{"extra": map[string]interface{}{"ours": "rendered"}}))
+		live := read(g, original)
+		g.Expect(unstructured.SetNestedField(live.Object, "keep", "spec", "extra", "other")).To(Succeed())
+		g.Expect(c.Update(ctx, live, client.FieldOwner("other-controller"))).To(Succeed())
+		// SSA Apply ownership lists only the map's entries, not the map itself, so
+		// retiring the last one leaves SiteConfig no ownership that a later apply
+		// could use to delete the map along with the other writer's entry.
+		desired := widget(original.GetName(), map[string]interface{}{"nullable": "set"})
+		for range 2 {
+			apply(g, desired)
+			live = read(g, original)
+			g.Expect(live.Object["spec"]).To(HaveKeyWithValue("extra", map[string]interface{}{"other": "keep"}))
+			for _, entry := range live.GetManagedFields() {
+				if entry.Manager == ClusterInstanceFieldManager {
+					g.Expect(string(entry.FieldsV1.Raw)).NotTo(ContainSubstring(`"f:extra"`))
+				}
+			}
+		}
 	})
 	t.Run("removing the ownership label releases the resource without restoring it", func(t *testing.T) {
 		g := NewWithT(t)
@@ -598,6 +938,22 @@ func TestRenderedResourceIntegration(t *testing.T) {
 		g.Expect(restoration.HasRecord(read(g, original))).To(BeFalse())
 	})
 
+	t.Run("omission preserves an initially unchanged field after its other owner relinquishes it", func(t *testing.T) {
+		g := NewWithT(t)
+		original := configMap("initially-equal", map[string]interface{}{"key": "same"})
+		//nolint:staticcheck // Exercise SSA co-ownership using the renderer's API.
+		g.Expect(c.Patch(ctx, original.DeepCopy(), client.Apply, client.FieldOwner("inventory"))).To(Succeed())
+		apply(g, original)
+		omitted := original.DeepCopy()
+		delete(omitted.Object, "data")
+		//nolint:staticcheck // Relinquish inventory ownership while SiteConfig still owns the value.
+		g.Expect(c.Patch(ctx, omitted.DeepCopy(), client.Apply, client.FieldOwner("inventory"))).To(Succeed())
+		g.Expect(read(g, original).Object["data"]).To(Equal(original.Object["data"]))
+		apply(g, omitted)
+		g.Expect(read(g, original).Object["data"]).To(Equal(original.Object["data"]))
+		restore(g, omitted)
+		g.Expect(read(g, original).Object["data"]).To(Equal(original.Object["data"]))
+	})
 	t.Run("dry-run does not create resources", func(t *testing.T) {
 		g := NewWithT(t)
 		desired := &unstructured.Unstructured{Object: map[string]interface{}{
@@ -673,6 +1029,131 @@ func TestRenderedResourceIntegration(t *testing.T) {
 		g.Expect(refs).To(HaveLen(1))
 		g.Expect(refs[0].Status).To(Equal(v1alpha1.ManifestRenderedSuccess))
 		g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(desired), desired))).To(BeTrue())
+	})
+	t.Run("retirement restores atomic maps and associative lists before releasing them", func(t *testing.T) {
+		g := NewWithT(t)
+		original := &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "restoration.siteconfig.test/v1", "kind": "Widget",
+			"metadata": map[string]interface{}{"name": "retired-collections", "namespace": instance.Namespace,
+				"annotations": map[string]interface{}{"example.org/a-b": "original"}},
+			"spec": map[string]interface{}{
+				"settings":   map[string]interface{}{"one": "old", "two": "keep"},
+				"interfaces": []interface{}{map[string]interface{}{"name": "inventory", "target": "old"}},
+			},
+		}}
+		g.Expect(c.Create(ctx, original.DeepCopy(), client.FieldOwner("inventory"))).To(Succeed())
+		baseline := read(g, original).Object["spec"]
+		desired := original.DeepCopy()
+		desired.Object["spec"] = map[string]interface{}{
+			"settings":   map[string]interface{}{"one": "new"},
+			"interfaces": []interface{}{map[string]interface{}{"name": "ci", "target": "ours"}},
+		}
+		desired.SetAnnotations(map[string]string{"example.org/a-b": "changed"})
+		apply(g, desired)
+		delete(desired.Object, "spec")
+		desired.SetAnnotations(nil)
+		for range 2 {
+			apply(g, desired)
+			live := read(g, original)
+			g.Expect(live.Object["spec"]).To(Equal(baseline))
+			g.Expect(live.GetAnnotations()).To(HaveKeyWithValue("example.org/a-b", "original"))
+		}
+	})
+	t.Run("retirement preserves required BMH fields and releases ownership", func(t *testing.T) {
+		for _, scenario := range []string{"changed", "already-restored", "initially-equal", "interrupted", "interrupted-rerender", "race"} {
+			t.Run(scenario, func(t *testing.T) {
+				g := NewWithT(t)
+				original := &unstructured.Unstructured{Object: map[string]interface{}{
+					"apiVersion": "metal3.io/v1alpha1", "kind": "BareMetalHost",
+					"metadata": map[string]interface{}{"name": "retirement-" + scenario, "namespace": instance.Namespace},
+					"spec":     map[string]interface{}{"online": false, "automatedCleaningMode": "disabled"},
+				}}
+				g.Expect(c.Patch(ctx, original.DeepCopy(), client.Apply, client.FieldOwner("inventory"))).To(Succeed())
+				desired := original.DeepCopy()
+				g.Expect(unstructured.SetNestedField(desired.Object, scenario != "initially-equal", "spec", "online")).To(Succeed())
+				g.Expect(unstructured.SetNestedField(desired.Object, "metadata", "spec", "automatedCleaningMode")).To(Succeed())
+				apply(g, desired)
+				if scenario == "already-restored" {
+					reset := desired.DeepCopy()
+					g.Expect(unstructured.SetNestedField(reset.Object, false, "spec", "online")).To(Succeed())
+					apply(g, reset)
+				}
+				if scenario == "initially-equal" {
+					relinquished := original.DeepCopy()
+					delete(relinquished.Object, "spec")
+					g.Expect(c.Patch(ctx, relinquished, client.Apply, client.FieldOwner("inventory"))).To(Succeed())
+				}
+				unstructured.RemoveNestedField(desired.Object, "spec", "online")
+				if strings.HasPrefix(scenario, "interrupted") {
+					interrupted := interceptor.NewClient(c, interceptor.Funcs{
+						Patch: func(ctx context.Context, inner client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+							if patch.Type() == types.JSONPatchType {
+								return fmt.Errorf("stopped before retirement")
+							}
+							return inner.Patch(ctx, obj, patch, opts...)
+						},
+					})
+					_, err := applyRenderedObject(ctx, interrupted, log, instance, *desired)
+					g.Expect(err).To(MatchError(ContainSubstring("stopped before retirement")))
+					pending := read(g, original)
+					online, _, err := unstructured.NestedBool(pending.Object, "spec", "online")
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(online).To(BeTrue())
+					var recovery map[string]interface{}
+					g.Expect(json.Unmarshal([]byte(pending.GetAnnotations()[restoration.Annotation]), &recovery)).To(Succeed())
+					g.Expect(recovery["fields"]).To(ContainElement(And(
+						HaveKeyWithValue("path", "/spec/online"), HaveKeyWithValue("retiring", true))))
+				}
+				if scenario == "interrupted-rerender" {
+					g.Expect(unstructured.SetNestedField(desired.Object, true, "spec", "online")).To(Succeed())
+					apply(g, desired)
+					restore(g, desired)
+					g.Expect(read(g, original).Object["spec"]).To(Equal(original.Object["spec"]))
+					return
+				}
+				if scenario == "race" {
+					raced := false
+					racing := interceptor.NewClient(c, interceptor.Funcs{
+						Patch: func(ctx context.Context, inner client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+							if !raced && patch.Type() == types.JSONPatchType && len((&client.PatchOptions{}).ApplyOptions(opts).DryRun) == 0 {
+								raced = true
+								live := read(g, original)
+								base := live.DeepCopy()
+								annotations := live.GetAnnotations()
+								annotations["external"] = "keep"
+								live.SetAnnotations(annotations)
+								g.Expect(inner.Patch(ctx, live, client.MergeFrom(base), client.FieldOwner("other-controller"))).To(Succeed())
+							}
+							return inner.Patch(ctx, obj, patch, opts...)
+						},
+					})
+					_, err := applyRenderedObject(ctx, racing, log, instance, *desired)
+					g.Expect(apierrors.IsConflict(err)).To(BeTrue())
+				}
+				beforeValidation := read(g, original)
+				_, err := validateRenderedObject(ctx, c, log, instance, *desired)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(read(g, original).Object).To(Equal(beforeValidation.Object))
+				for range 2 {
+					apply(g, desired)
+					g.Expect(read(g, original).Object["spec"]).To(Equal(map[string]interface{}{
+						"online": false, "automatedCleaningMode": "metadata",
+					}))
+				}
+				live := read(g, original)
+				base := live.DeepCopy()
+				g.Expect(unstructured.SetNestedField(live.Object, true, "spec", "online")).To(Succeed())
+				g.Expect(c.Patch(ctx, live, client.MergeFrom(base), client.FieldOwner("other-controller"))).To(Succeed())
+				apply(g, desired)
+				restore(g, desired)
+				g.Expect(read(g, original).Object["spec"]).To(Equal(map[string]interface{}{
+					"online": true, "automatedCleaningMode": "disabled",
+				}))
+				if scenario == "race" {
+					g.Expect(read(g, original).GetAnnotations()).To(HaveKeyWithValue("external", "keep"))
+				}
+			})
+		}
 	})
 	t.Run("create-only preserves SSA field removal", func(t *testing.T) {
 		g := NewWithT(t)
@@ -752,7 +1233,11 @@ func restorationTestCRD() *apiextensionsv1.CustomResourceDefinition {
 							"mode":     {Type: "string", Default: &apiextensionsv1.JSON{Raw: []byte(`"auto"`)}},
 							"count":    {Type: "integer", Default: &apiextensionsv1.JSON{Raw: []byte(`1`)}},
 							"nullable": {Type: "string", Nullable: true},
-							"extra":    stringMap, "settings": atomicMap,
+							"sub": {Type: "object", Properties: map[string]apiextensionsv1.JSONSchemaProps{
+								"set":       {Type: "string"},
+								"defaulted": {Type: "string", Default: &apiextensionsv1.JSON{Raw: []byte(`"server"`)}},
+							}},
+							"extra": stringMap, "settings": atomicMap,
 							"interfaces": {Type: "array", XListType: ptr.To("map"), XListMapKeys: []string{"name"},
 								Items: &apiextensionsv1.JSONSchemaPropsOrArray{Schema: &apiextensionsv1.JSONSchemaProps{
 									Type: "object", Required: []string{"name"}, Properties: map[string]apiextensionsv1.JSONSchemaProps{

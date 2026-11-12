@@ -29,9 +29,9 @@ var _ = Describe("compact recovery encoding", func() {
 		r := &record{Owner: "test_cluster", APIVersion: "v1", Fields: []field{
 			{Path: []string{"spec", "online"}, Original: value{true, false}},
 			{Path: []string{"spec", "added"}},
-			{Path: []string{"spec", "removed"}, Original: value{true, "old"}},
+			{Path: []string{"spec", "removed"}, Original: value{true, "old"}, Retiring: true},
 			{Path: []string{"spec", "nullable"}, Original: value{true, nil}},
-			{Path: []string{"spec", "transient"}},
+			{Path: []string{"spec", "transient"}, Retiring: true},
 		}, Parents: [][]string{{"metadata", "labels"}}}
 		data, err := encodeRecord(r)
 		Expect(err).NotTo(HaveOccurred())
@@ -40,9 +40,9 @@ var _ = Describe("compact recovery encoding", func() {
    "fields":[
     {"path":"/spec/online","original":false},
     {"path":"/spec/added"},
-    {"path":"/spec/removed","original":"old"},
+    {"path":"/spec/removed","original":"old","retiring":true},
     {"path":"/spec/nullable","original":null},
-    {"path":"/spec/transient"}
+    {"path":"/spec/transient","retiring":true}
    ],"parents":["/metadata/labels"]
   }`))
 	})
@@ -54,7 +54,7 @@ var _ = Describe("compact recovery encoding", func() {
 		}
 		for _, original := range cases {
 			r := &record{Owner: "test_cluster", APIVersion: "v1", Manager: "manager", Fields: []field{
-				{Path: []string{"spec", "a~/b", ""}, Original: original},
+				{Path: []string{"spec", "a~/b", ""}, Original: original, Retiring: true},
 			}, Parents: [][]string{{"spec", "a~/b"}}}
 			data, err := encodeRecord(r)
 			Expect(err).NotTo(HaveOccurred())

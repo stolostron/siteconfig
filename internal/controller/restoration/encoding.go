@@ -33,6 +33,8 @@ const recordVersion = 1
 type compactField struct {
 	Path     string          `json:"path"`
 	Original json.RawMessage `json:"original,omitempty"`
+	Retiring bool            `json:"retiring,omitempty"`
+	Implicit bool            `json:"implicit,omitempty"`
 }
 
 type compactRecord struct {
@@ -54,7 +56,7 @@ func encodeRecord(r *record) ([]byte, error) {
 			return nil, err
 		}
 		wire.Fields = append(wire.Fields, compactField{
-			Path: pointer(f.Path), Original: original,
+			Path: pointer(f.Path), Original: original, Retiring: f.Retiring, Implicit: f.Implicit,
 		})
 	}
 	for _, path := range r.Parents {
@@ -87,7 +89,7 @@ func decodeRecord(data []byte) (*record, error) {
 		if err != nil {
 			return nil, err
 		}
-		r.Fields = append(r.Fields, field{Path: path, Original: original})
+		r.Fields = append(r.Fields, field{Path: path, Original: original, Retiring: f.Retiring, Implicit: f.Implicit})
 	}
 	for _, p := range wire.Parents {
 		path, err := parsePointer(p)

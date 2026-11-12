@@ -78,7 +78,7 @@ func testRestorationExclusions(t *testing.T, c client.WithWatch, originalInstanc
 		}
 	}
 
-	for _, state := range []string{"absent", "false", "true", "adopted", "live-immutable"} {
+	for _, state := range []string{"absent", "false", "true", "adopted", "adopted-retired", "live-immutable"} {
 		t.Run("immutable ConfigMap uses normal lifecycle from "+state, func(t *testing.T) {
 			g := NewWithT(t)
 			original := resource("ConfigMap", "immutable-"+state)
@@ -87,9 +87,16 @@ func testRestorationExclusions(t *testing.T, c client.WithWatch, originalInstanc
 			}
 			g.Expect(c.Create(ctx, original, client.FieldOwner("inventory"))).To(Succeed())
 			desired := resource("ConfigMap", original.GetName())
-			if state == "adopted" {
+			if state == "adopted" || state == "adopted-retired" {
 				desired.Object["data"] = map[string]interface{}{"key": "intermediate"}
+				if state == "adopted-retired" {
+					desired.Object["data"].(map[string]interface{})["retired"] = "temporary"
+				}
 				apply(g, originalInstance, desired)
+				if state == "adopted-retired" {
+					unstructured.RemoveNestedField(desired.Object, "data", "retired")
+					apply(g, originalInstance, desired)
+				}
 				g.Expect(restoration.HasRecord(read(g, original))).To(BeTrue())
 			}
 			if state != "live-immutable" {
@@ -102,7 +109,7 @@ func testRestorationExclusions(t *testing.T, c client.WithWatch, originalInstanc
 			_, err := validateRenderedObject(ctx, c, log, originalInstance, *desired)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(read(g, original).Object).To(Equal(before.Object))
-			if state == "adopted" {
+			if state == "adopted" || state == "adopted-retired" {
 				invalid := desired.DeepCopy()
 				invalid.Object["data"] = map[string]interface{}{"invalid/key": "rejected"}
 				_, err = applyRenderedObject(ctx, c, log, originalInstance, *invalid)
@@ -117,7 +124,13 @@ func testRestorationExclusions(t *testing.T, c client.WithWatch, originalInstanc
 			g.Expect(live.GetUID()).To(Equal(before.GetUID()))
 			g.Expect(live.Object["immutable"]).To(BeTrue())
 			g.Expect(live.Object["data"]).To(Equal(desired.Object["data"]))
-			g.Expect(restoration.HasRecord(live)).To(BeFalse())
+			if state == "adopted-retired" {
+				// Retirement gave another manager ownership of the annotations.
+				// Cleanup must delete even when ordinary SSA leaves them intact.
+				g.Expect(restoration.HasRecord(live)).To(BeTrue())
+			} else {
+				g.Expect(restoration.HasRecord(live)).To(BeFalse())
+			}
 			other := originalInstance.DeepCopy()
 			other.Name = "another-ci"
 			_, err = applyRenderedObject(ctx, c, log, other, *desired)

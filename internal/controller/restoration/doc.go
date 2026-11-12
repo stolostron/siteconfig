@@ -71,4 +71,26 @@ limitations under the License.
 // server that rejects or alters the restored values, are returned as typed
 // restoration conflicts so callers can pause for manual intervention. Transient
 // API errors and concurrent writes are returned as ordinary errors and retried.
+//
+// # Field retirement
+//
+// When the template stops rendering a tracked field, the field is restored to
+// its original value right away rather than at cleanup ("retired"). Retirement
+// takes two reconcile-safe steps:
+//
+//  1. The SSA request marks the field as retiring in the record but keeps its
+//     current value, so required fields stay valid and the intent is durable
+//     even if the reconcile is interrupted; prepareRecord finishes pending
+//     retirement before the next apply.
+//  2. A guarded patch restores the original value, drops the field from the
+//     record and removes SiteConfig's SSA ownership of it. Without that last
+//     part the next SSA request, which no longer renders the field, would
+//     delete the restored value again. A map SiteConfig introduced is removed
+//     only if it held the retired field, is now empty and is no longer
+//     rendered; other introduced maps are still managed and stay.
+//
+// Only fields a template rendered are retired. A change the API server made on
+// its own, such as a default inside an object the template added, is marked
+// implicit: it is restored with the resource at cleanup but never retired,
+// because removing it would only make the API server add it back.
 package restoration

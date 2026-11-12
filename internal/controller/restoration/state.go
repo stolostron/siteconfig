@@ -64,6 +64,13 @@ type value struct {
 type field struct {
 	Path     []string
 	Original value
+	// Retiring means the template omitted this field; its baseline and field
+	// ownership must be restored/released before the next apply can proceed.
+	Retiring bool
+	// Implicit means the API server, not the template, introduced this change
+	// (for example a default in an object the template added). It is restored
+	// with the resource but never retired on its own.
+	Implicit bool
 }
 
 type record struct {
