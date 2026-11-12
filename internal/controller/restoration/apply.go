@@ -187,7 +187,8 @@ func verifyRecoveryMarkers(sent, response *unstructured.Unstructured, stage stri
 
 // prepareRecord starts a new recovery record or validates an existing one.
 // Before another apply, it finishes interrupted field retirement using the
-// supplied client.
+// supplied client. A changed API version only updates the recorded
+// representation; incompatible baselines are detected when they are restored.
 func prepareRecord(ctx context.Context, c client.Client, instance *v1alpha1.ClusterInstance,
 	live, desired *unstructured.Unstructured, manager string,
 ) (*record, error) {
@@ -199,6 +200,9 @@ func prepareRecord(ctx context.Context, c client.Client, instance *v1alpha1.Clus
 		if err := r.checkOwner(instance, live); err != nil {
 			return nil, err
 		}
+		// A version change keeps the saved original values rather than
+		// recapturing them from the already-modified resource.
+		r.APIVersion = live.GetAPIVersion()
 		// Finish retirement an interrupted reconcile left pending. On success
 		// live is updated to the committed version, which then guards the SSA
 		// requests that follow.

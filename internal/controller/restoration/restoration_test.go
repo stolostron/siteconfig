@@ -288,6 +288,14 @@ var _ = Describe("restoration records", func() {
 		Expect(c.Update(ctx, obj)).To(Succeed())
 		Expect(Restore(ctx, c, instance, obj)).To(Succeed())
 	})
+	It("restores compatible fields despite a different recorded API version", func() {
+		r.APIVersion = "v2"
+		Expect(r.write(obj)).To(Succeed())
+		Expect(c.Update(ctx, obj)).To(Succeed())
+		Expect(Restore(ctx, c, instance, obj)).To(Succeed())
+		Expect(obj.Object["data"]).To(Equal(map[string]interface{}{"key": "old"}))
+		Expect(HasRecord(obj)).To(BeFalse())
+	})
 	It("preserves recovery data when admission changes the restoration preview", func() {
 		before := obj.DeepCopy()
 		mutated := interceptor.NewClient(c, interceptor.Funcs{
