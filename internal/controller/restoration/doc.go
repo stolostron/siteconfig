@@ -93,4 +93,14 @@ limitations under the License.
 // its own, such as a default inside an object the template added, is marked
 // implicit: it is restored with the resource at cleanup but never retired,
 // because removing it would only make the API server add it back.
+//
+// # Exclusions
+//
+// A ClusterInstance can exclude paths of a Kind from recovery with a rule that
+// lists paths. Matching fields are applied normally but their original values
+// are neither saved nor restored, and they are never retired; the resource is
+// still adopted and its other fields are restored. Rules without paths, which
+// keep the whole Kind on the apply-and-delete lifecycle, and the built-in
+// Secret and immutable ConfigMap exclusions are decided by the controller
+// before this package is involved.
 package restoration

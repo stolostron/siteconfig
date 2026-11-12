@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/go-logr/zapr"
 	"go.uber.org/zap"
@@ -110,7 +111,7 @@ func executeRenderedObject(ctx context.Context, c client.Client, log *zap.Logger
 	} else if ci.GetOwner(live) != "" && ci.GetOwner(live) != owner {
 		return controllerutil.OperationResultNone, fmt.Errorf("resource claim rejected: %w", ci.VerifyOwnership(live, owner))
 	}
-	if exists && shouldUseRestoration(live, desired) {
+	if exists && shouldUseRestoration(clusterInstance, live, desired) {
 		return applyAdoptedResource(ctx, c, log, clusterInstance, live, desired, adoptedOperation)
 	}
 	if err := migrateCreateOwnership(ctx, c, live); err != nil {
@@ -140,7 +141,7 @@ func applyAdoptedResource(ctx context.Context, c client.Client, log *zap.Logger,
 // shouldUseRestoration selects the resource lifecycle before invoking the engine.
 // Immutable core ConfigMaps and Secrets always use apply/delete, even if they
 // carry recovery annotations.
-func shouldUseRestoration(live, desired *unstructured.Unstructured) bool {
+func shouldUseRestoration(instance *v1alpha1.ClusterInstance, live, desired *unstructured.Unstructured) bool {
 	if ci.IsImmutableConfigMap(live) || ci.IsImmutableConfigMap(desired) {
 		return false
 	}
@@ -156,7 +157,13 @@ func shouldUseRestoration(live, desired *unstructured.Unstructured) bool {
 	}
 	// A matching label without recovery data identifies a created or legacy
 	// resource. Never invent an original baseline for it after upgrade.
-	return ci.GetOwner(live) == ""
+	if ci.GetOwner(live) != "" {
+		return false
+	}
+	gvk := live.GroupVersionKind()
+	return !slices.ContainsFunc(instance.Spec.RestorationExclusions, func(rule v1alpha1.RestorationExclusion) bool {
+		return rule.MatchesResource(gvk.Group, gvk.Kind) && rule.Paths == nil
+	})
 }
 
 // migrateCreateOwnership is a narrowly scoped, restart-safe ownership migration.

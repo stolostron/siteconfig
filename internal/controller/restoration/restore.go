@@ -64,6 +64,7 @@ func Restore(ctx context.Context, c client.Client, instance *v1alpha1.ClusterIns
 	if owner != r.Owner {
 		return conflict(live, "resource ownership changed before restoration")
 	}
+	r.excludePaths(instance, live)
 	if err := restoreAllFields(ctx, c, live, r, r.applyManager()); err != nil {
 		return err
 	}

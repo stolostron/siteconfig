@@ -113,7 +113,8 @@ func applyWithRecovery(ctx context.Context, c client.Client, instance *v1alpha1.
 			return nil, nil, err
 		}
 		for _, f := range pending.Fields {
-			if f.Retiring && !renders(desired, f.Path) {
+			whole := wholeValue(f.Original) || wholeValue(at(live.Object, f.Path))
+			if f.Retiring && !renders(desired, f.Path) && !pathExcluded(instance, live, f.Path, whole) {
 				r.Fields = append(r.Fields, f)
 			}
 		}
@@ -123,9 +124,10 @@ func applyWithRecovery(ctx context.Context, c client.Client, instance *v1alpha1.
 	// Unlike resourceVersion alone, UID also prevents SSA create-on-update
 	// from recreating a deleted resource with stale adoption metadata.
 	prepared.SetUID(live.GetUID())
-	if err := r.prepareRetirement(live, desired, prepared, manager); err != nil {
+	if err := r.prepareRetirement(instance, live, desired, prepared, manager); err != nil {
 		return nil, nil, err
 	}
+	r.excludePaths(instance, live)
 	if err := r.write(prepared); err != nil {
 		return nil, nil, err
 	}
@@ -143,6 +145,7 @@ func applyWithRecovery(ctx context.Context, c client.Client, instance *v1alpha1.
 	if err := r.capture(live, preview, desired, manager); err != nil {
 		return nil, nil, err
 	}
+	r.excludePaths(instance, preview)
 	if err := r.write(prepared); err != nil {
 		return nil, nil, err
 	}
@@ -203,6 +206,7 @@ func prepareRecord(ctx context.Context, c client.Client, instance *v1alpha1.Clus
 		// A version change keeps the saved original values rather than
 		// recapturing them from the already-modified resource.
 		r.APIVersion = live.GetAPIVersion()
+		r.excludePaths(instance, live)
 		// Finish retirement an interrupted reconcile left pending. On success
 		// live is updated to the committed version, which then guards the SSA
 		// requests that follow.
@@ -309,6 +313,14 @@ func ownsPath(obj *unstructured.Unstructured, manager string, path []string) boo
 
 // renders reports whether the template still supplies a field.
 func renders(desired *unstructured.Unstructured, path []string) bool {
+	// BMH power initialization deliberately omits online on later applies.
+	// Keep any original value for cleanup without retiring it during reconcile.
+	gvk := desired.GroupVersionKind()
+	if gvk.Group == "metal3.io" && gvk.Kind == "BareMetalHost" &&
+		slices.Equal(path, []string{"spec", "online"}) &&
+		desired.GetAnnotations()[ci.BareMetalHostOnlineInitializedAnnotation] != "" {
+		return true
+	}
 	return at(desired.Object, path).Present
 }
 

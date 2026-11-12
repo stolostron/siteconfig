@@ -785,7 +785,12 @@ var _ = Describe("adoption guards", func() {
 		//nolint:staticcheck // Exercise actual shared SSA ownership in the fake client.
 		Expect(c.Patch(ctx, inventory, client.Apply, client.FieldOwner("inventory"), client.ForceOwnership)).To(Succeed())
 		desired.Object["data"] = map[string]interface{}{"key": "new"}
-		if state == "tracked" {
+		if state == "excluded" {
+			instance.Spec.RestorationExclusions = []v1alpha1.RestorationExclusion{{
+				Group: "", Kind: "ConfigMap", Paths: []string{"/data/key"},
+			}}
+			desired.Object["data"] = map[string]interface{}{"key": "excluded"}
+		} else if state == "tracked" {
 			desired.Object["data"] = map[string]interface{}{"key": "changed"}
 		}
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(live), live)).To(Succeed())
@@ -826,7 +831,7 @@ var _ = Describe("adoption guards", func() {
 		Expect(live.GetLabels()).To(HaveKeyWithValue("inventory", "keep"))
 		Expect(live.GetManagedFields()).NotTo(ContainElement(HaveField("Manager", manager)))
 		Expect(live.GetManagedFields()).NotTo(ContainElement(HaveField("Manager", restoreFieldManager)))
-		if state != "tracked" {
+		if state != "excluded" && state != "tracked" {
 			Expect(ownsPath(live, "inventory", []string{"data", "key"})).To(BeTrue())
 		}
 		inventory = resource()
@@ -835,6 +840,7 @@ var _ = Describe("adoption guards", func() {
 		Expect(c.Patch(ctx, inventory, client.Apply, client.FieldOwner("inventory"))).To(Succeed())
 	},
 		Entry("initially equal and untracked fields", "unchanged"),
+		Entry("fields excluded from recovery", "excluded"),
 		Entry("records without an explicit manager", "legacy"),
 		Entry("an externally removed ownership label", "unowned"),
 		Entry("fields restored by a baseline write", "tracked"),
@@ -1030,6 +1036,23 @@ var _ = Describe("recovery record validation", func() {
 		Expect(decoded).To(Equal(r))
 		Expect(readOwned()).To(Succeed())
 	})
+})
+
+var _ = Describe("path exclusions", func() {
+	DescribeTable("drop introduced parent maps only for rules matching them or an ancestor",
+		func(filter string, kept [][]string) {
+			instance := &v1alpha1.ClusterInstance{Spec: v1alpha1.ClusterInstanceSpec{
+				RestorationExclusions: []v1alpha1.RestorationExclusion{{Kind: "ConfigMap", Paths: []string{filter}}},
+			}}
+			r := &record{Parents: [][]string{{"spec"}, {"spec", "extra"}}}
+			r.excludePaths(instance, resource())
+			Expect(r.Parents).To(Equal(kept))
+		},
+		Entry("an entry of the map", "/spec/extra/excluded", [][]string{{"spec"}, {"spec", "extra"}}),
+		Entry("entries matched by a wildcard", "/spec/extra/*", [][]string{{"spec"}, {"spec", "extra"}}),
+		Entry("the map itself", "/spec/extra", [][]string{{"spec"}}),
+		Entry("an ancestor", "/spec/**", [][]string{}),
+	)
 })
 
 var _ = Describe("retiring emptied parent maps", func() {

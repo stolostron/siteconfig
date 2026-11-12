@@ -38,8 +38,6 @@ import (
 const (
 	// Bound the full read/handoff/apply sequence without extending parent deadlines.
 	bmhApplyTimeout = 30 * time.Second
-	// This annotation is internal bookkeeping, not a desired power-state input.
-	bmhOnlineInitializedAnnotation = v1alpha1.Group + "/online-initialized"
 	// Capture the restored lifecycle before reinstall can run or hosts are applied.
 	bmhOnlineRestoreBaselineAnnotation = "clusterinstance." + v1alpha1.Group + "/online-restore-baseline"
 	// This manager holds the initial value only until another controller changes it.
@@ -114,10 +112,10 @@ func applyBareMetalHost(
 	if err := validateBareMetalHostApply(existing, prepared); err != nil {
 		return controllerutil.OperationResultNone, err
 	}
-	adopted := shouldUseRestoration(existing, prepared)
+	adopted := shouldUseRestoration(clusterInstance, existing, prepared)
 	annotations := prepared.GetAnnotations()
-	annotations[bmhOnlineInitializedAnnotation] = bareMetalHostOnlineLifecycle(
-		clusterInstance, existing.GetAnnotations()[bmhOnlineInitializedAnnotation])
+	annotations[ci.BareMetalHostOnlineInitializedAnnotation] = bareMetalHostOnlineLifecycle(
+		clusterInstance, existing.GetAnnotations()[ci.BareMetalHostOnlineInitializedAnnotation])
 	prepared.SetAnnotations(annotations)
 	prepared.SetUID(existing.GetUID())
 	prepared.SetResourceVersion(existing.GetResourceVersion())
@@ -155,7 +153,7 @@ func prepareBareMetalHostApply(
 	if annotations == nil {
 		annotations = make(map[string]string)
 	}
-	annotations[bmhOnlineInitializedAnnotation] = bareMetalHostOnlineLifecycle(clusterInstance, "")
+	annotations[ci.BareMetalHostOnlineInitializedAnnotation] = bareMetalHostOnlineLifecycle(clusterInstance, "")
 	prepared.SetAnnotations(annotations)
 
 	return prepared, nil
@@ -229,8 +227,8 @@ func bareMetalHostOnlineInitialized(
 	if ci.GetOwner(existing) != ci.GetOwner(prepared) {
 		return false
 	}
-	previousLifecycle := existing.GetAnnotations()[bmhOnlineInitializedAnnotation]
-	lifecycle := prepared.GetAnnotations()[bmhOnlineInitializedAnnotation]
+	previousLifecycle := existing.GetAnnotations()[ci.BareMetalHostOnlineInitializedAnnotation]
+	lifecycle := prepared.GetAnnotations()[ci.BareMetalHostOnlineInitializedAnnotation]
 	if bareMetalHostOnlineRestoreID(clusterInstance) != "" {
 		if ci.BareMetalHostReinstallLifecycle(clusterInstance) != "" {
 			// Only successful teardown for this object and restore authorizes a new

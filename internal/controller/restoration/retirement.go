@@ -24,6 +24,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/json"
+
+	"github.com/stolostron/siteconfig/api/v1alpha1"
 )
 
 // prepareRetirement marks tracked fields the template no longer renders as
@@ -37,7 +39,9 @@ import (
 // apply manager still owns them, and if no other manager does, omitting one
 // from the template would make SSA remove it: a change with no saved original.
 // That ownership reveals these fields, and their current value is the original.
-func (r *record) prepareRetirement(live, desired, prepared *unstructured.Unstructured, manager string) error {
+func (r *record) prepareRetirement(instance *v1alpha1.ClusterInstance,
+	live, desired, prepared *unstructured.Unstructured, manager string,
+) error {
 	for _, entry := range live.GetManagedFields() {
 		if entry.Manager != manager || entry.Operation != metav1.ManagedFieldsOperationApply || entry.FieldsV1 == nil {
 			continue
@@ -59,7 +63,8 @@ func (r *record) prepareRetirement(live, desired, prepared *unstructured.Unstruc
 			}
 			// Associative/set lists have non-field children. Their recoverable scope,
 			// like atomic maps and lists, is the entire value at this path.
-			if hasChildren || !safePath(path) || renders(desired, path) {
+			if hasChildren || !safePath(path) || renders(desired, path) ||
+				pathExcluded(instance, live, path, wholeValue(at(live.Object, path))) {
 				return
 			}
 			for _, f := range r.Fields {

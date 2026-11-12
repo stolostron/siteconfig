@@ -862,6 +862,19 @@ func TestRenderedResourceIntegration(t *testing.T) {
 		for _, f := range recovery["fields"].([]interface{}) {
 			g.Expect(f).NotTo(HaveKey("applied"))
 		}
+
+		// Omitting the initialization input must preserve live power while
+		// retaining its original value for explicit cleanup.
+		unstructured.RemoveNestedField(desired.Object, "spec", "online")
+		_, err = reconciler.validateRenderedObject(ctx, c, log, instance, *desired)
+		g.Expect(err).NotTo(HaveOccurred())
+		_, err = reconciler.commitRenderedObject(ctx, c, log, instance, *desired)
+		g.Expect(err).NotTo(HaveOccurred())
+		live = read(g, original)
+		online, _, err := unstructured.NestedBool(live.Object, "spec", "online")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(online).To(BeTrue())
+
 		base := live.DeepCopy()
 		g.Expect(unstructured.SetNestedField(live.Object,
 			`{"ignition":{"version":"3.2.0","security":{"tls":{"certificateAuthorities":[{"source":"data:example"}]}}}}`,
@@ -936,6 +949,27 @@ func TestRenderedResourceIntegration(t *testing.T) {
 		g.Expect(restoration.Restore(ctx, c, instance, live)).To(Succeed())
 		g.Expect(read(g, original).Object["data"]).To(Equal(original.Object["data"]))
 		g.Expect(restoration.HasRecord(read(g, original))).To(BeFalse())
+	})
+
+	t.Run("full restoration releases shared and excluded SSA ownership", func(t *testing.T) {
+		g := NewWithT(t)
+		original := configMap("released-ownership", map[string]interface{}{"key": "same", "excluded": "old"})
+		//nolint:staticcheck // Inventory must regain write access without forcing ownership.
+		g.Expect(c.Patch(ctx, original.DeepCopy(), client.Apply, client.FieldOwner("inventory"))).To(Succeed())
+		localInstance := instance.DeepCopy()
+		localInstance.Spec.RestorationExclusions = []v1alpha1.RestorationExclusion{{
+			Group: "", Kind: "ConfigMap", Paths: []string{"/data/excluded"},
+		}}
+		desired := configMap(original.GetName(), map[string]interface{}{"key": "same", "excluded": "new"})
+		_, err := applyRenderedObject(ctx, c, log, localInstance, *desired)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(restoration.Restore(ctx, c, localInstance, read(g, original))).To(Succeed())
+		live := read(g, original)
+		g.Expect(live.GetManagedFields()).NotTo(ContainElement(HaveField("Manager", ClusterInstanceFieldManager)))
+		g.Expect(live.Object["data"]).To(Equal(desired.Object["data"]))
+		inventory := configMap(original.GetName(), map[string]interface{}{"key": "next", "excluded": "next"})
+		//nolint:staticcheck // Neither unchanged nor excluded fields may retain SiteConfig ownership.
+		g.Expect(c.Patch(ctx, inventory, client.Apply, client.FieldOwner("inventory"))).To(Succeed())
 	})
 
 	t.Run("omission preserves an initially unchanged field after its other owner relinquishes it", func(t *testing.T) {

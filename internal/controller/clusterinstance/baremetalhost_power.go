@@ -28,6 +28,8 @@ import (
 )
 
 const (
+	// BareMetalHostOnlineInitializedAnnotation records the host's power initialization lifecycle.
+	BareMetalHostOnlineInitializedAnnotation = v1alpha1.Group + "/online-initialized"
 	// VeleroRestoreNameLabel identifies the restore that created a ClusterInstance.
 	VeleroRestoreNameLabel = "velero.io/restore-name"
 	// VeleroRestoreHandledAnnotation records a restore acknowledged by SiteConfig.
