@@ -871,8 +871,8 @@ func (r *ClusterInstanceReconciler) pruneManifests(
 		ptr.To(deletion.DefaultDeletionTimeout))
 
 	if err != nil {
-		if cierrors.IsDeletionTimeoutError(err) {
-			log.Warn("Pruning operation timed out; manual intervention may be required", zap.Error(err))
+		if cierrors.IsDeletionTimeoutError(err) || cierrors.IsRestorationConflictError(err) {
+			log.Warn("Pruning requires manual intervention; pausing reconciliation", zap.Error(err))
 			// Add paused annotation for manual intervention
 			if err1 := ci.ApplyPause(ctx, r.Client, log, clusterInstance, err.Error()); err1 != nil {
 				err = fmt.Errorf("encountered an error pausing ClusterInstance, error: %w", err1)

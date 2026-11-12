@@ -29,15 +29,21 @@ func TestRestorationErrors(t *testing.T) {
 	conflict := NewRestorationConflictError("resource", "changed field")
 	transient := apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "resource", fmt.Errorf("race"))
 	for _, tt := range []struct {
-		name                  string
-		err                   error
-		restoration, conflict bool
+		name                        string
+		err                         error
+		restoration, conflict, only bool
 	}{
 		{name: "nil"},
 		{name: "ordinary", err: fmt.Errorf("other")},
 		{name: "unrelated aggregate", err: utilerrors.NewAggregate([]error{fmt.Errorf("other")})},
-		{name: "field conflict", err: WrapRestorationError(conflict), restoration: true, conflict: true},
-		{name: "API conflict", err: WrapRestorationError(transient), restoration: true},
+		{name: "field conflict", err: WrapRestorationError(conflict), restoration: true, conflict: true, only: true},
+		{name: "API conflict", err: WrapRestorationError(transient), restoration: true, only: true},
+		{name: "restoration-only aggregate", err: fmt.Errorf("cleanup: %w", utilerrors.NewAggregate([]error{
+			WrapRestorationError(transient), fmt.Errorf("restore: %w", WrapRestorationError(transient)),
+		})), restoration: true, only: true},
+		{name: "mixed aggregate", err: utilerrors.NewAggregate([]error{
+			WrapRestorationError(transient), fmt.Errorf("forbidden"),
+		}), restoration: true},
 		{name: "wrapped aggregate", err: fmt.Errorf("cleanup: %w", utilerrors.NewAggregate([]error{
 			fmt.Errorf("other"), fmt.Errorf("restore: %w", WrapRestorationError(conflict)),
 		})), restoration: true, conflict: true},
@@ -48,6 +54,9 @@ func TestRestorationErrors(t *testing.T) {
 			}
 			if got := IsRestorationConflictError(tt.err); got != tt.conflict {
 				t.Errorf("conflict = %t, want %t", got, tt.conflict)
+			}
+			if got := IsOnlyRestorationError(tt.err); got != tt.only {
+				t.Errorf("only restoration = %t, want %t", got, tt.only)
 			}
 		})
 	}

@@ -19,6 +19,7 @@ package errors
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 )
@@ -144,13 +145,26 @@ func IsRestorationError(err error) bool {
 	}
 	var agg utilerrors.Aggregate
 	if errors.As(err, &agg) {
-		for _, cause := range agg.Errors() {
-			if IsRestorationError(cause) {
-				return true
-			}
+		if slices.ContainsFunc(agg.Errors(), IsRestorationError) {
+			return true
 		}
 	}
 	return false
+}
+
+// IsOnlyRestorationError reports whether every error, including each one
+// aggregated across manifests, is a restoration error. A transient restoration
+// error must not mask an ordinary failure reported in the same cleanup pass.
+func IsOnlyRestorationError(err error) bool {
+	var agg utilerrors.Aggregate
+	if errors.As(err, &agg) {
+		causes := agg.Errors()
+		return len(causes) > 0 && !slices.ContainsFunc(causes, func(cause error) bool {
+			return !IsOnlyRestorationError(cause)
+		})
+	}
+	var restoreErr *restorationError
+	return errors.As(err, &restoreErr)
 }
 
 // IsManagedClusterNotInManifestError checks if an error indicates the ManagedCluster

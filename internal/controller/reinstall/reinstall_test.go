@@ -844,7 +844,7 @@ metadata:
 	})
 
 	It("should complete successfully if deletion is done", func() {
-		setReinstallStatusCondition(clusterInstance, *reinstallRenderedManifestsDeletedConditionStatus(metav1.ConditionFalse, v1alpha1.InProgress, "Deletion in progress"))
+		setReinstallStatusCondition(clusterInstance, *reinstallRenderedManifestsDeletedConditionStatus(metav1.ConditionFalse, v1alpha1.InProgress, "Rendered manifests are being deleted"))
 
 		c = fakeclient.NewClientBuilder().
 			WithScheme(scheme.Scheme).

@@ -291,6 +291,30 @@ var _ = Describe("adopted resource lifecycle", func() {
 		Entry("finalization", true),
 		Entry("pruning", false),
 	)
+	It("pauses pruning for a damaged record and completes it after repair", func() {
+		setValue("external")
+		setRecord("{")
+		done, err := reconciler.pruneManifests(ctx, log, instance, []ci.RenderedObject{*rendered})
+		Expect(done).To(BeFalse())
+		Expect(cierrors.IsRestorationConflictError(err)).To(BeTrue())
+		refresh()
+		Expect(instance.IsPaused()).To(BeTrue())
+		Expect(instance.Status.Paused).NotTo(BeNil())
+		Expect(instance.Status.Paused.Reason).To(And(
+			ContainSubstring("cannot restore resource (ConfigMap:test/borrowed)"),
+			ContainSubstring("missing or invalid recovery record"),
+		))
+		Expect(instance.Status.ManifestsRendered).To(HaveLen(1))
+		Expect(instance.Status.ManifestsRendered[0].Status).To(Equal(v1alpha1.ManifestRestorationFailure))
+		setRecord(recoveryRecord)
+		Expect(ci.RemovePause(ctx, c, log, instance)).To(Succeed())
+		done, err = reconciler.pruneManifests(ctx, log, instance, []ci.RenderedObject{*rendered})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(done).To(BeTrue())
+		refresh()
+		Expect(instance.Status.ManifestsRendered).To(BeEmpty())
+		expectRestored()
+	})
 	It("finalizes despite an externally changed field without pausing", func() {
 		setValue("external")
 		Expect(c.Delete(ctx, instance)).To(Succeed())
