@@ -694,7 +694,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testMultipleHosts(t *testing.T) {
 				},
 			})
 			manifests, applied, err := r.executeRenderedManifests(
-				ctx, failingClient, log, cluster, objects, v1alpha1.ManifestRenderedSuccess, false,
+				ctx, failingClient, log, cluster, objects, v1alpha1.ManifestRenderedSuccess, r.commitRenderedObject,
 			)
 			g.Expect(err).To(HaveOccurred(), "the second-host failure must propagate even though the first host was initialized")
 			g.Expect(injected).To(BeTrue(),
@@ -719,7 +719,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testMultipleHosts(t *testing.T) {
 			instance := cluster.DeepCopy()
 			instance.Status.ManifestsRendered = manifests
 			manifests, applied, err = restarted.executeRenderedManifests(
-				ctx, c, log, instance, objects, v1alpha1.ManifestRenderedSuccess, false,
+				ctx, c, log, instance, objects, v1alpha1.ManifestRenderedSuccess, restarted.commitRenderedObject,
 			)
 			g.Expect(err).ToNot(HaveOccurred(), "retry the partial apply using only persisted per-host initialization state")
 			g.Expect(applied).To(BeTrue(), "both hosts must apply successfully after the transient failure clears")
@@ -737,7 +737,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testMultipleHosts(t *testing.T) {
 			)
 			f.power(t, second, !initial)
 			_, applied, err = restarted.executeRenderedManifests(
-				ctx, c, log, instance, objects, v1alpha1.ManifestRenderedSuccess, false,
+				ctx, c, log, instance, objects, v1alpha1.ManifestRenderedSuccess, restarted.commitRenderedObject,
 			)
 			g.Expect(err).ToNot(HaveOccurred(), "later metadata applies must continue to succeed for both initialized hosts")
 			g.Expect(applied).To(BeTrue(), "later applies must not replay either host power default")

@@ -91,8 +91,8 @@ data:
 				if exists {
 					Expect(c.Create(ctx, original)).To(Succeed())
 				}
-				for _, writer := range []client.Client{client.NewDryRunClient(guarded), guarded} {
-					_, err := applyRenderedObject(ctx, writer, log, instance, rendered)
+				for _, operation := range []renderedObjectOperation{validateRenderedObject, applyRenderedObject} {
+					_, err := operation(ctx, guarded, log, instance, rendered)
 					Expect(err).To(MatchError(And(ContainSubstring("invalid rendered resource"), ContainSubstring(annotation))))
 					actual := &corev1.ConfigMap{}
 					err = c.Get(ctx, client.ObjectKeyFromObject(original), actual)

@@ -13,16 +13,20 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-// Package restoration records and restores the baseline of adopted resource fields.
+
 package restoration
 
 import (
+	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
+	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/stolostron/siteconfig/api/v1alpha1"
 	ci "github.com/stolostron/siteconfig/internal/controller/clusterinstance"
@@ -33,11 +37,21 @@ const (
 	// Annotation holds versioned original values, not an executable
 	// patch supplied by the resource. JSON Patch is generated after validation.
 	Annotation = v1alpha1.Group + "/revert-patch"
+	// ApplyFieldManager is also the fallback for records written before the
+	// applying manager was recorded explicitly.
+	ApplyFieldManager = "siteconfig-controller"
 	// AdoptedAnnotation protects against a lost recovery record being mistaken
 	// for a legacy or SiteConfig-created resource.
 	AdoptedAnnotation = v1alpha1.Group + "/adopted"
-	annotationsField  = "annotations"
-	metadataField     = "metadata"
+	// InitialPowerFieldManager holds an adopted BareMetalHost's initial spec.online
+	// value after the applying manager hands it off. A full release drops it too.
+	InitialPowerFieldManager = "siteconfig-initial-power"
+	// restoreFieldManager owns the Update operations restoration patches make.
+	// Keeping it separate from the applying manager lets a full release drop
+	// exactly the ownership SiteConfig acquired, leaving other managers intact.
+	restoreFieldManager = "siteconfig-restoration"
+	annotationsField    = "annotations"
+	metadataField       = "metadata"
 )
 
 // Working values retain explicit presence; encoding.go maps this to omitted
@@ -79,6 +93,14 @@ func ValidateTemplate(obj *unstructured.Unstructured) error {
 		return fmt.Errorf("rendered templates must not set %s or %s", Annotation, AdoptedAnnotation)
 	}
 	return nil
+}
+
+// logger returns the caller's structured logger annotated with the resource.
+// Recovery record contents are never logged because they may hold sensitive
+// original values.
+func logger(ctx context.Context, obj *unstructured.Unstructured) logr.Logger {
+	return ctrllog.FromContext(ctx).WithValues("resource",
+		ci.GetResourceId(obj.GetName(), obj.GetNamespace(), obj.GetKind()))
 }
 
 // conflict identifies the resource and marks an unsafe recovery operation so
@@ -146,6 +168,19 @@ func (r *record) write(obj *unstructured.Unstructured) error {
 	return nil
 }
 
+// at reads a nested field without copying it, preserving the distinction between
+// absent and explicit null. Missing or untraversable paths are treated as absent.
+func at(obj map[string]any, path []string) value {
+	v, found, err := unstructured.NestedFieldNoCopy(obj, path...)
+	if err != nil {
+		return value{}
+	}
+	return value{Present: found, Value: v}
+}
+
+// equal compares both presence and content, so absent and explicit null differ.
+func equal(a, b value) bool { return reflect.DeepEqual(a, b) }
+
 // prefix reports whether a is the same field path as b or an ancestor of it.
 func prefix(a, b []string) bool { return len(a) <= len(b) && slices.Equal(a, b[:len(a)]) }
 
@@ -178,5 +213,66 @@ func safePath(path []string) bool {
 		return path[1] != annotationsField || (path[2] != Annotation && path[2] != AdoptedAnnotation)
 	default:
 		return true
+	}
+}
+
+// content excludes system metadata/status and our own bookkeeping. The preview
+// is an API-server dry-run result, so this diff includes actual SSA effects,
+// including defaults and atomic-list replacement, rather than absent live fields
+// being confused with removals from a partial rendered manifest.
+func content(obj *unstructured.Unstructured) map[string]any {
+	copy := obj.DeepCopy()
+	annotations := copy.GetAnnotations()
+	delete(annotations, Annotation)
+	delete(annotations, AdoptedAnnotation)
+	copy.SetAnnotations(annotations)
+	result := copy.Object
+	delete(result, "apiVersion")
+	delete(result, "kind")
+	delete(result, "status")
+	metadata := map[string]any{}
+	for _, key := range []string{"labels", annotationsField} {
+		v := at(result, []string{metadataField, key})
+		if v.Present {
+			metadata[key] = v.Value
+		}
+	}
+	result[metadataField] = metadata
+	return result
+}
+
+// changes appends recoverable differences in stable path order, descending into
+// maps and treating lists as whole values. It also records newly introduced maps
+// so restoration can remove them if empty; capture handles atomic maps separately.
+func changes(before, after map[string]any, path []string, out *[]field, parents *[][]string) {
+	keys := make([]string, 0, len(before)+len(after))
+	for key := range before {
+		keys = append(keys, key)
+	}
+	for key := range after {
+		if _, ok := before[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		p := append(slices.Clone(path), key)
+		a, b := at(before, []string{key}), at(after, []string{key})
+		if equal(a, b) {
+			continue
+		}
+		am, aMap := a.Value.(map[string]any)
+		bm, bMap := b.Value.(map[string]any)
+		// Even an empty introduced granular map needs conditional cleanup:
+		// another writer may add children before restoration. A removed empty
+		// map still needs a field baseline so its presence can be restored.
+		if ((aMap || !a.Present) && bMap) || (aMap && !b.Present && len(am) > 0) {
+			if !a.Present && bMap {
+				*parents = append(*parents, p)
+			}
+			changes(am, bm, p, out, parents)
+		} else if safePath(p) {
+			*out = append(*out, field{Path: p, Original: a})
+		}
 	}
 }

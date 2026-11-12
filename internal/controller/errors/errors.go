@@ -122,6 +122,37 @@ func IsRestorationConflictError(err error) bool {
 	return isErrorOfType(err, ErrorTypeRestorationConflict)
 }
 
+type restorationError struct{ cause error }
+
+func (e *restorationError) Error() string { return e.cause.Error() }
+func (e *restorationError) Unwrap() error { return e.cause }
+
+// WrapRestorationError distinguishes restoration failures from legacy deletion
+// failures while preserving API error types and conflict details.
+func WrapRestorationError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &restorationError{cause: err}
+}
+
+// IsRestorationError also recognizes errors aggregated across manifests.
+func IsRestorationError(err error) bool {
+	var restoreErr *restorationError
+	if errors.As(err, &restoreErr) {
+		return true
+	}
+	var agg utilerrors.Aggregate
+	if errors.As(err, &agg) {
+		for _, cause := range agg.Errors() {
+			if IsRestorationError(cause) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // IsManagedClusterNotInManifestError checks if an error indicates the ManagedCluster
 // is not found in the rendered manifests.
 func IsManagedClusterNotInManifestError(err error) bool {

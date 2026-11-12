@@ -25,29 +25,39 @@ import (
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 )
 
-func TestRestorationConflictErrors(t *testing.T) {
+func TestRestorationErrors(t *testing.T) {
 	conflict := NewRestorationConflictError("resource", "changed field")
+	transient := apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "resource", fmt.Errorf("race"))
 	for _, tt := range []struct {
-		name     string
-		err      error
-		conflict bool
+		name                  string
+		err                   error
+		restoration, conflict bool
 	}{
 		{name: "nil"},
 		{name: "ordinary", err: fmt.Errorf("other")},
-		{name: "API conflict", err: apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "resource", fmt.Errorf("race"))},
 		{name: "unrelated aggregate", err: utilerrors.NewAggregate([]error{fmt.Errorf("other")})},
-		{name: "field conflict", err: conflict, conflict: true},
+		{name: "field conflict", err: WrapRestorationError(conflict), restoration: true, conflict: true},
+		{name: "API conflict", err: WrapRestorationError(transient), restoration: true},
 		{name: "wrapped aggregate", err: fmt.Errorf("cleanup: %w", utilerrors.NewAggregate([]error{
-			fmt.Errorf("other"), fmt.Errorf("restore: %w", conflict),
-		})), conflict: true},
+			fmt.Errorf("other"), fmt.Errorf("restore: %w", WrapRestorationError(conflict)),
+		})), restoration: true, conflict: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			if got := IsRestorationError(tt.err); got != tt.restoration {
+				t.Errorf("restoration = %t, want %t", got, tt.restoration)
+			}
 			if got := IsRestorationConflictError(tt.err); got != tt.conflict {
 				t.Errorf("conflict = %t, want %t", got, tt.conflict)
 			}
 		})
 	}
-	if got := conflict.Error(); got != "cannot restore resource (resource): changed field" {
-		t.Fatalf("unexpected conflict message: %s", got)
+	if WrapRestorationError(nil) != nil {
+		t.Fatal("wrapping nil must return nil")
+	}
+	if !apierrors.IsConflict(WrapRestorationError(transient)) {
+		t.Fatal("lost underlying API conflict")
+	}
+	if got := WrapRestorationError(conflict).Error(); got != conflict.Error() {
+		t.Fatalf("lost error detail: %s", got)
 	}
 }

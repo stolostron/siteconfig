@@ -122,9 +122,17 @@ var _ = Describe("rendered resource claims", func() {
 		live := desired.DeepCopy()
 		Expect(c.Create(ctx, live)).To(Succeed())
 		observed := live.GetResourceVersion()
+		applied := false
 		racing := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 			Patch: func(ctx context.Context, inner client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 				Expect(obj.GetResourceVersion()).To(Equal(observed))
+				// Adoption previews the apply first. Let the preview through so
+				// the real request, which must carry the same guard, is reached.
+				patchOptions := (&client.PatchOptions{}).ApplyOptions(opts)
+				if len(patchOptions.DryRun) > 0 {
+					return inner.Patch(ctx, obj, patch, opts...)
+				}
+				applied = true
 				live.SetLabels(map[string]string{ci.OwnedByLabel: "test_other"})
 				Expect(inner.Update(ctx, live)).To(Succeed())
 				return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), fmt.Errorf("stale version"))
@@ -132,6 +140,7 @@ var _ = Describe("rendered resource claims", func() {
 		})
 		_, err := applyRenderedObject(ctx, racing, log, instance, *desired)
 		Expect(apierrors.IsConflict(err)).To(BeTrue())
+		Expect(applied).To(BeTrue())
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(live), live)).To(Succeed())
 		Expect(ci.GetOwner(live)).To(Equal("test_other"))
 	})

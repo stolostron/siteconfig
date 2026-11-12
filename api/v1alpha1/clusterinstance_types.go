@@ -609,6 +609,7 @@ const (
 	ManifestDeleted            = "deleted"
 	ManifestDeletionInProgress = "deletion-in-progress"
 	ManifestDeletionFailure    = "deletion-failed"
+	ManifestRestorationFailure = "restoration-failed"
 	ManifestDeletionTimedOut   = "deletion-attempt-timed-out"
 )
 

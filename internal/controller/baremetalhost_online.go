@@ -44,8 +44,25 @@ const (
 	bmhOnlineRestoreBaselineAnnotation = "clusterinstance." + v1alpha1.Group + "/online-restore-baseline"
 	// This manager holds the initial value only until another controller changes it.
 	// It must never be reapplied once the normal manager has released online.
-	bmhInitialPowerFieldManager = "siteconfig-initial-power"
+	bmhInitialPowerFieldManager = restoration.InitialPowerFieldManager
 )
+
+func (r *ClusterInstanceReconciler) commitRenderedObject(
+	ctx context.Context, c client.Client, log *zap.Logger,
+	clusterInstance *v1alpha1.ClusterInstance, object unstructured.Unstructured,
+) (controllerutil.OperationResult, error) {
+	return r.applyRenderedObject(ctx, c, log, clusterInstance, object, false)
+}
+
+func (r *ClusterInstanceReconciler) validateRenderedObject(
+	ctx context.Context, c client.Client, log *zap.Logger,
+	clusterInstance *v1alpha1.ClusterInstance, object unstructured.Unstructured,
+) (controllerutil.OperationResult, error) {
+	if object.GroupVersionKind().Group != "metal3.io" || object.GetKind() != "BareMetalHost" {
+		return validateRenderedObject(ctx, c, log, clusterInstance, object)
+	}
+	return r.applyRenderedObject(ctx, client.NewDryRunClient(c), log, clusterInstance, object, true)
+}
 
 func (r *ClusterInstanceReconciler) applyRenderedObject(
 	ctx context.Context, c client.Client, log *zap.Logger,
@@ -97,6 +114,7 @@ func applyBareMetalHost(
 	if err := validateBareMetalHostApply(existing, prepared); err != nil {
 		return controllerutil.OperationResultNone, err
 	}
+	adopted := shouldUseRestoration(existing, prepared)
 	annotations := prepared.GetAnnotations()
 	annotations[bmhOnlineInitializedAnnotation] = bareMetalHostOnlineLifecycle(
 		clusterInstance, existing.GetAnnotations()[bmhOnlineInitializedAnnotation])
@@ -107,6 +125,13 @@ func applyBareMetalHost(
 		if err := preserveBareMetalHostOnline(ctx, c, existing, prepared, dryRun); err != nil {
 			return controllerutil.OperationResultNone, err
 		}
+	}
+	if adopted {
+		operation := restoration.Apply
+		if dryRun {
+			operation = restoration.Validate
+		}
+		return applyAdoptedResource(ctx, c, log, clusterInstance, existing, prepared, operation)
 	}
 	return applyObject(ctx, c, log, *prepared)
 }
@@ -259,6 +284,7 @@ func preserveBareMetalHostOnline(
 		if err := c.Apply(ctx, configuration, client.FieldOwner(bmhInitialPowerFieldManager)); err != nil {
 			return fmt.Errorf("failed to hand off BMH online ownership: %w", err)
 		}
+		*existing = *handoff
 		prepared.SetResourceVersion(handoff.GetResourceVersion())
 	}
 	unstructured.RemoveNestedField(prepared.Object, "spec", "online")

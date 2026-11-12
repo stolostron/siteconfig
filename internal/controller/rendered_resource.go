@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/go-logr/zapr"
 	"go.uber.org/zap"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/stolostron/siteconfig/api/v1alpha1"
 	ci "github.com/stolostron/siteconfig/internal/controller/clusterinstance"
@@ -39,12 +41,35 @@ import (
 // would remain co-owned and would not be removed by later SSA omissions.
 const renderedResourceCreateManager = "siteconfig-controller-create"
 
+type renderedObjectOperation func(context.Context, client.Client, *zap.Logger,
+	*v1alpha1.ClusterInstance, unstructured.Unstructured) (controllerutil.OperationResult, error)
+
+type adoptedResourceOperation func(context.Context, client.Client, *v1alpha1.ClusterInstance,
+	*unstructured.Unstructured, *unstructured.Unstructured, string) error
+
 // applyRenderedObject checks the claim against the same resource version that is
 // applied. ForceOwnership is still used for fields, but cannot steal another
 // ClusterInstance's resource. Create is deliberately not an SSA upsert: a racing
 // creator must be observed and checked on the next reconciliation.
 func applyRenderedObject(ctx context.Context, c client.Client, log *zap.Logger,
 	clusterInstance *v1alpha1.ClusterInstance, rendered unstructured.Unstructured,
+) (controllerutil.OperationResult, error) {
+	return executeRenderedObject(ctx, c, log, clusterInstance, rendered, restoration.Apply)
+}
+
+// validateRenderedObject accepts an ordinary client and prevents resource writes
+// on every path, including creation and updates of created or legacy resources.
+func validateRenderedObject(ctx context.Context, c client.Client, log *zap.Logger,
+	clusterInstance *v1alpha1.ClusterInstance, rendered unstructured.Unstructured,
+) (controllerutil.OperationResult, error) {
+	return executeRenderedObject(ctx, client.NewDryRunClient(c), log, clusterInstance, rendered, restoration.Validate)
+}
+
+// executeRenderedObject shares resource classification and claim checks. The
+// entry points supply the client and operation appropriate to their execution.
+func executeRenderedObject(ctx context.Context, c client.Client, log *zap.Logger,
+	clusterInstance *v1alpha1.ClusterInstance, rendered unstructured.Unstructured,
+	adoptedOperation adoptedResourceOperation,
 ) (controllerutil.OperationResult, error) {
 	desired := rendered.DeepCopy()
 	if err := restoration.ValidateTemplate(desired); err != nil {
@@ -60,11 +85,13 @@ func applyRenderedObject(ctx context.Context, c client.Client, log *zap.Logger,
 
 	live := &unstructured.Unstructured{}
 	live.SetGroupVersionKind(desired.GroupVersionKind())
+	exists := true
 	if err := c.Get(ctx, client.ObjectKeyFromObject(desired), live); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return controllerutil.OperationResultNone, fmt.Errorf("read rendered resource: %w", err)
 		}
 		created := desired.DeepCopy()
+		exists = false
 		if err := c.Create(ctx, created, client.FieldOwner(renderedResourceCreateManager)); err != nil {
 			return controllerutil.OperationResultNone, fmt.Errorf("create rendered resource: %w", err)
 		}
@@ -83,6 +110,9 @@ func applyRenderedObject(ctx context.Context, c client.Client, log *zap.Logger,
 	} else if ci.GetOwner(live) != "" && ci.GetOwner(live) != owner {
 		return controllerutil.OperationResultNone, fmt.Errorf("resource claim rejected: %w", ci.VerifyOwnership(live, owner))
 	}
+	if exists && shouldUseRestoration(live, desired) {
+		return applyAdoptedResource(ctx, c, log, clusterInstance, live, desired, adoptedOperation)
+	}
 	if err := migrateCreateOwnership(ctx, c, live); err != nil {
 		return controllerutil.OperationResultNone, err
 	}
@@ -94,6 +124,39 @@ func applyRenderedObject(ctx context.Context, c client.Client, log *zap.Logger,
 	}
 	desired.SetResourceVersion(live.GetResourceVersion())
 	return applyObject(ctx, c, log, *desired)
+}
+
+func applyAdoptedResource(ctx context.Context, c client.Client, log *zap.Logger,
+	clusterInstance *v1alpha1.ClusterInstance, live, desired *unstructured.Unstructured,
+	operation adoptedResourceOperation,
+) (controllerutil.OperationResult, error) {
+	if err := operation(ctrllog.IntoContext(ctx, zapr.NewLogger(log)),
+		c, clusterInstance, live, desired, ClusterInstanceFieldManager); err != nil {
+		return controllerutil.OperationResultNone, fmt.Errorf("apply adopted resource: %w", err)
+	}
+	return controllerutil.OperationResultUpdated, nil
+}
+
+// shouldUseRestoration selects the resource lifecycle before invoking the engine.
+// Immutable core ConfigMaps and Secrets always use apply/delete, even if they
+// carry recovery annotations.
+func shouldUseRestoration(live, desired *unstructured.Unstructured) bool {
+	if ci.IsImmutableConfigMap(live) || ci.IsImmutableConfigMap(desired) {
+		return false
+	}
+	// Never copy original Secret data into diagnostic-visible annotations, even
+	// for a Secret whose recovery annotations SiteConfig did not write.
+	if ci.IsSecret(live) {
+		return false
+	}
+	// An existing recovery baseline always keeps the restoration lifecycle, so
+	// later configuration changes never discard it.
+	if restoration.HasRecord(live) {
+		return true
+	}
+	// A matching label without recovery data identifies a created or legacy
+	// resource. Never invent an original baseline for it after upgrade.
+	return ci.GetOwner(live) == ""
 }
 
 // migrateCreateOwnership is a narrowly scoped, restart-safe ownership migration.
