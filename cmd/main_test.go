@@ -167,6 +167,26 @@ var _ = Describe("initConfigMapTemplates", func() {
 		Expect(configStore.GetMaxConcurrentReconciles()).To(Equal(10))
 	})
 
+	It("keeps defaults for keys omitted from an existing configuration ConfigMap", func() {
+		key := types.NamespacedName{
+			Name:      controller.SiteConfigOperatorConfigMap,
+			Namespace: testNamespace,
+		}
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      key.Name,
+				Namespace: key.Namespace,
+			},
+			Data: map[string]string{"allowReinstalls": "true"},
+		}
+		Expect(c.Create(ctx, cm)).To(Succeed())
+
+		configStore, err := createConfigurationStore(ctx, c, testNamespace, testLogger)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(configStore.GetAllowReinstalls()).To(BeTrue())
+		Expect(configStore.GetMaxConcurrentReconciles()).To(Equal(configuration.DefaultMaxConcurrentReconciles))
+	})
+
 	It("exits when encounters an error with the configuration object", func() {
 		// create the configuration CM
 		key := types.NamespacedName{
