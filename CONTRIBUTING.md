@@ -102,6 +102,7 @@ You can also run individual targets during development:
 - `make vet` - Run go vet
 - `make golangci-lint` - Run linter
 - `make unittest` - Run unit tests
+- `make test-integration` - Test CRDs with a local API server and etcd
 - `make test-coverage` - Generate coverage report
 - `make generate` - Generate code
 - `make manifests` - Generate CRDs and RBAC manifests
@@ -166,6 +167,13 @@ All code changes must include appropriate unit tests. When adding new functional
    ```bash
    make unittest
    ```
+
+### Integration Tests
+
+`make test-integration` runs `test/integration` against an isolated local API server
+and etcd. By default, it downloads binaries under `bin/` for the Kubernetes minor
+version derived from `k8s.io/api` in `go.mod`. Set `ENVTEST_K8S_VERSION` to select
+an exact patch or `KUBEBUILDER_ASSETS` to use preinstalled binaries offline.
 
 ### Test Organization
 
