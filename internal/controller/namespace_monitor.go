@@ -56,7 +56,8 @@ var ErrSharedResourcesNamespaceTerminating = stderrors.New("shared-resources nam
 
 // ErrSharedResourcesNamespaceNotManaged indicates an existing namespace with the shared-resources
 // name is not owned by the SiteConfig operator and will not be adopted.
-var ErrSharedResourcesNamespaceNotManaged = stderrors.New("shared-resources namespace is not managed by the SiteConfig operator")
+var ErrSharedResourcesNamespaceNotManaged = stderrors.New(
+	"shared-resources namespace is not managed by the SiteConfig operator")
 
 // ErrSharedResourcesNamespaceCreated signals that another actor created the namespace between our
 // Get and Create calls. Callers should requeue rather than retry inline, so the workqueue's rate

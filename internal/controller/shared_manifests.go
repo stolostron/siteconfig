@@ -147,7 +147,10 @@ func (r *ClusterInstanceReconciler) copySharedExtraManifest(
 			adopted, _, applyErr = applyManagedCopy(clusterInstance, fresh, copy, r.Scheme, true, true)
 			return applyErr
 		})
-		return createErr
+		if createErr != nil {
+			return fmt.Errorf("failed to create or update managed copy: %w", createErr)
+		}
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("failed to copy shared ExtraManifest %s into namespace %s: %w",
