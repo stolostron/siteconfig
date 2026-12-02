@@ -26,7 +26,7 @@ python3 -m venv "${VENVDIR}" || fatal "Could not set up virtualenv"
 source "${VENVDIR}/bin/activate" || fatal "Could not activate virtualenv"
 
 # Install bashate in the virtual environment
-pip install bashate==2.1.0 || fatal "Installation of bashate failed"
+pip install --only-binary :all: bashate==2.1.0 || fatal "Installation of bashate failed"
 
 # Run bashate on all Bash script files, excluding specified directories
 find . -name '*.sh' -not -path './vendor/*' -not -path './*/vendor/*' -not -path './git/*' \
