@@ -27,6 +27,7 @@ import (
 	"go.uber.org/zap"
 
 	stderrors "errors"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -233,7 +234,9 @@ func run(metricsAddr, metricsCertDir, clusterInstanceWebhookCertDir, probeAddr s
 		case stderrors.Is(err, controller.ErrSharedResourcesNamespaceTerminating):
 			setupLog.Info("Shared-resources namespace is terminating; starting manager and waiting for recreation")
 		case stderrors.Is(err, controller.ErrSharedResourcesNamespaceNotManaged):
-			setupLog.Info("Shared-resources namespace exists but is not managed by the SiteConfig operator; leaving it unchanged. Add the operator's managed-by and Pod Security labels if you want the operator to manage it.",
+			setupLog.Info("Shared-resources namespace exists but is not managed by the SiteConfig operator; "+
+				"leaving it unchanged. Add the operator's managed-by and Pod Security labels if you want the "+
+				"operator to manage it.",
 				zap.String("namespace", v1alpha1.SharedResourcesNamespace))
 		case stderrors.Is(err, controller.ErrSharedResourcesNamespaceCreated):
 			setupLog.Info("Shared-resources namespace was created concurrently; leaving it to the NamespaceMonitor to reconcile")

@@ -117,7 +117,7 @@ func (r *SharedManifestSync) Reconcile(ctx context.Context, req ctrl.Request) (c
 			return ctrl.Result{}, nil
 		}
 		log.Error("Failed to verify shared-resources namespace ownership", zap.Error(err))
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("failed to verify shared-resources namespace ownership: %w", err)
 	}
 
 	if len(ciList.Items) > 0 {
@@ -208,7 +208,7 @@ func (r *SharedManifestSync) propagate(
 			return nil
 		}
 		if err := r.Update(ctx, copy); err != nil {
-			return err
+			return fmt.Errorf("failed to update managed copy: %w", err)
 		}
 
 		log.Sugar().Infof("Propagated shared ConfigMap %s to managed copy in namespace %s", source.Name, key.Namespace)
