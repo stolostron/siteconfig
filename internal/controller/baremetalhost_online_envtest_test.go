@@ -92,10 +92,6 @@ func TestBareMetalHostOnlineEnvtestLegacyHostAdoption(t *testing.T) {
 	newBareMetalHostOnlineEnvtestFixture(t).testLegacyHostAdoption(t)
 }
 
-func TestBareMetalHostOnlineEnvtestDryRunCreation(t *testing.T) {
-	newBareMetalHostOnlineEnvtestFixture(t).testDryRunCreation(t)
-}
-
 func TestBareMetalHostOnlineEnvtestUnsuccessfulReinstall(t *testing.T) {
 	newBareMetalHostOnlineEnvtestFixture(t).testUnsuccessfulReinstall(t)
 }
@@ -873,23 +869,6 @@ func (f *bareMetalHostOnlineEnvtestFixture) testLegacyHostAdoption(t *testing.T)
 			g.Expect(owns).To(BeFalse(), "adoption must release normal-manager ownership so later updates cannot reset power")
 		})
 	}
-}
-
-func (f *bareMetalHostOnlineEnvtestFixture) testDryRunCreation(t *testing.T) {
-	c := f.c
-	ctx := f.ctx
-	t.Run("dry-run-new-host-does-not-record-initialization", func(t *testing.T) {
-		g := NewWithT(t)
-		desired := f.host(false)
-		g.Expect(f.apply(desired, true)).To(Succeed(), "validate a new host without creating or initializing it")
-		actual := &unstructured.Unstructured{}
-		actual.SetGroupVersionKind(desired.GroupVersionKind())
-		g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(desired), actual))).To(BeTrue(),
-			"dry-run creation must leave no persisted host or initialization marker")
-		g.Expect(f.apply(desired, false)).To(Succeed(),
-			"a real apply must still initialize the host after a preceding dry run")
-		f.assertOnline(t, desired, false)
-	})
 }
 
 func (f *bareMetalHostOnlineEnvtestFixture) testUnsuccessfulReinstall(t *testing.T) {

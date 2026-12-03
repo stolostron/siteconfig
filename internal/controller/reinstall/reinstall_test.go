@@ -202,7 +202,7 @@ var _ = Describe("finalizeReinstallRequest", func() {
 	})
 
 	DescribeTable("checkpoints actual post-restore reinstall before advancing status",
-		func(failMetadata bool) {
+		func(failMetadata, failStatus bool) {
 			clusterInstance.UID = "restored-uid"
 			clusterInstance.Labels = map[string]string{ci.VeleroRestoreNameLabel: "recovery"}
 			clusterInstance.Annotations = map[string]string{ci.VeleroRestoreHandledAnnotation: "recovery"}
@@ -210,14 +210,27 @@ var _ = Describe("finalizeReinstallRequest", func() {
 			clusterInstance.Status.Reinstall.ObservedGeneration = "backup-install"
 			Expect(c.Status().Update(ctx, clusterInstance)).To(Succeed())
 			checkpointError := errors.New("checkpoint unavailable")
+			statusError := errors.New("status unavailable")
+			checkpointWrites := 0
+			statusFailed := false
 			handler.Client = interceptor.NewClient(c, interceptor.Funcs{
 				Patch: func(ctx context.Context, base client.WithWatch, object client.Object,
 					patch client.Patch, opts ...client.PatchOption,
 				) error {
+					checkpointWrites++
 					if failMetadata {
 						return checkpointError
 					}
 					return base.Patch(ctx, object, patch, opts...)
+				},
+				SubResourcePatch: func(ctx context.Context, base client.Client, subresource string,
+					object client.Object, patch client.Patch, opts ...client.SubResourcePatchOption,
+				) error {
+					if subresource == "status" && failStatus && !statusFailed {
+						statusFailed = true
+						return statusError
+					}
+					return base.SubResource(subresource).Patch(ctx, object, patch, opts...)
 				},
 			})
 			err := handler.finalizeReinstallRequest(ctx, testLogger, clusterInstance)
@@ -228,14 +241,31 @@ var _ = Describe("finalizeReinstallRequest", func() {
 				Expect(actual.Status.Reinstall.ObservedGeneration).To(Equal("backup-install"))
 				Expect(clusterInstance.Status.Reinstall.ObservedGeneration).To(Equal("backup-install"))
 				Expect(actual.Annotations).ToNot(HaveKey(ci.BareMetalHostReinstallAnnotation))
-			} else {
-				Expect(err).ToNot(HaveOccurred())
-				Expect(actual.Status.Reinstall.ObservedGeneration).To(Equal("gen-2"))
-				Expect(ci.BareMetalHostReinstallLifecycle(actual)).To(Equal("restored-uid:gen-2"))
+				return
 			}
+			if failStatus {
+				Expect(errors.Is(err, statusError)).To(BeTrue(), "the injected status failure must propagate")
+				Expect(actual.Status.Reinstall.ObservedGeneration).To(Equal("backup-install"),
+					"failed status persistence must leave the previous generation observable")
+				Expect(actual.Annotations).To(HaveKeyWithValue(
+					ci.BareMetalHostReinstallAnnotation, "restored-uid:recovery:gen-2"),
+					"the completed-teardown checkpoint must survive a later status failure")
+				Expect(checkpointWrites).To(Equal(1), "the checkpoint must commit before the status attempt")
+				// Retry with the freshly fetched object, as a new reconciliation would.
+				err = handler.finalizeReinstallRequest(ctx, testLogger, actual)
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(clusterInstance), actual)).To(Succeed(),
+					"read persisted completion after retrying finalization")
+			}
+			Expect(err).ToNot(HaveOccurred(), "finalization must complete once persistence succeeds")
+			Expect(actual.Status.Reinstall.ObservedGeneration).To(Equal("gen-2"),
+				"successful finalization must authorize the completed reinstall generation")
+			Expect(ci.BareMetalHostReinstallLifecycle(actual)).To(Equal("restored-uid:gen-2"),
+				"the original completed-teardown checkpoint must remain valid")
+			Expect(checkpointWrites).To(Equal(1), "retrying status must not rewrite the durable checkpoint")
 		},
-		Entry("persists checkpoint and completion", false),
-		Entry("metadata failure does not advance completion", true),
+		Entry("persists checkpoint and completion", false, false),
+		Entry("metadata failure does not advance completion", true, false),
+		Entry("retries status persistence without rewriting the checkpoint", false, true),
 	)
 
 	It("should update ObservedGeneration if it differs from Spec.Reinstall.Generation", func() {

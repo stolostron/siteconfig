@@ -158,13 +158,14 @@ unittest:
 	go test -v ./...
 
 # Use vendored dependencies for these API-server integration tests.
-# setup-envtest selects the matching local API-server binaries.
+# setup-envtest selects the matching binaries; per-binary environment overrides are ignored.
 .PHONY: test-envtest
 test-envtest: envtest ## Test BMH field ownership against a local Kubernetes API server.
 	@set -e; \
 	KUBEBUILDER_ASSETS=$$("$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)/k8s" -p path); \
 	test -n "$$KUBEBUILDER_ASSETS"; \
 	export KUBEBUILDER_ASSETS; \
+	unset TEST_ASSET_KUBE_APISERVER TEST_ASSET_ETCD TEST_ASSET_KUBECTL; \
 	go test -mod=vendor -tags=envtest -run '^TestBareMetalHostOnlineEnvtest' -count=1 -v ./internal/controller
 
 .PHONY: test-tool-installation
