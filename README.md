@@ -21,7 +21,8 @@ The siteconfig-controller enables users to deploy clusters using either the Assi
 6. [Rendering multiple resources from a template](https://github.com/stolostron/siteconfig/blob/main/docs/template_rendering.md)
 7. [Shared extra-manifest ConfigMaps](docs/configure_siteconfig.md#shared-extra-manifest-configmaps-proposal-implementation)
    - [Two-cluster example and verification](config/samples/shared-extra-manifests/README.md)
-8. [Troubleshooting Guide](https://github.com/stolostron/siteconfig/blob/main/docs/troubleshooting.md)
+8. [Custom node network templates](docs/custom-node-network-templates.md)
+9. [Troubleshooting Guide](https://github.com/stolostron/siteconfig/blob/main/docs/troubleshooting.md)
 
 
 ## Makefile targets

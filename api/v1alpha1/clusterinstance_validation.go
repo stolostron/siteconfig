@@ -573,7 +573,7 @@ func getUnauthorizedJSONDiffs(oldNode, newNode NodeSpec, allowReinstall bool) []
 		return nil
 	}
 
-	diffs, err := jsondiff.CompareJSON(oldJSON, newJSON)
+	diffs, err := jsondiff.CompareJSON(oldJSON, newJSON, jsondiff.UnmarshalFunc(unmarshalJSONWithNumber))
 	if err != nil {
 		return nil
 	}
@@ -588,6 +588,17 @@ func getUnauthorizedJSONDiffs(oldNode, newNode NodeSpec, allowReinstall bool) []
 		}
 	}
 	return unauthorized
+}
+
+// unmarshalJSONWithNumber preserves numeric precision when comparing parameters.
+// Decoding through float64 can hide changes to adjacent large integer parameters.
+func unmarshalJSONWithNumber(data []byte, value any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(value); err != nil {
+		return fmt.Errorf("failed to decode JSON for comparison: %w", err)
+	}
+	return nil
 }
 
 // isCRDUpgradeFieldChange returns true if the diff represents a field being added or
@@ -608,15 +619,13 @@ func getNodeIdentifier(node NodeSpec) string {
 
 // isPermissibleNodeChange checks if a node field change is allowed
 func isPermissibleNodeChange(fieldPath string, allowReinstall bool) bool {
-	// Start with base permissible fields
 	permissibleChanges := append([]string{}, BasePermissibleFields...)
-
 	if allowReinstall {
 		permissibleChanges = append(permissibleChanges, getReinstallPermissibleFields()...)
 	}
 
 	for _, allowed := range permissibleChanges {
-		if strings.Contains(fieldPath, allowed) {
+		if pathMatchesPattern(fieldPath, "/"+allowed) {
 			return true
 		}
 	}
