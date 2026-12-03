@@ -155,7 +155,7 @@ var _ = Describe("isNewRequest", func() {
 var _ = Describe("finalizeReinstallRequest", func() {
 	var (
 		ctx         context.Context
-		c           client.Client
+		c           client.WithWatch
 		configStore *configuration.ConfigurationStore
 		handler     *ReinstallHandler
 		testLogger  *zap.Logger
@@ -200,6 +200,43 @@ var _ = Describe("finalizeReinstallRequest", func() {
 			Logger:      testLogger,
 		}
 	})
+
+	DescribeTable("checkpoints actual post-restore reinstall before advancing status",
+		func(failMetadata bool) {
+			clusterInstance.UID = "restored-uid"
+			clusterInstance.Labels = map[string]string{ci.VeleroRestoreNameLabel: "recovery"}
+			clusterInstance.Annotations = map[string]string{ci.VeleroRestoreHandledAnnotation: "recovery"}
+			Expect(c.Update(ctx, clusterInstance)).To(Succeed())
+			clusterInstance.Status.Reinstall.ObservedGeneration = "backup-install"
+			Expect(c.Status().Update(ctx, clusterInstance)).To(Succeed())
+			checkpointError := errors.New("checkpoint unavailable")
+			handler.Client = interceptor.NewClient(c, interceptor.Funcs{
+				Patch: func(ctx context.Context, base client.WithWatch, object client.Object,
+					patch client.Patch, opts ...client.PatchOption,
+				) error {
+					if failMetadata {
+						return checkpointError
+					}
+					return base.Patch(ctx, object, patch, opts...)
+				},
+			})
+			err := handler.finalizeReinstallRequest(ctx, testLogger, clusterInstance)
+			actual := &v1alpha1.ClusterInstance{}
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(clusterInstance), actual)).To(Succeed())
+			if failMetadata {
+				Expect(errors.Is(err, checkpointError)).To(BeTrue(), "metadata failure must prevent authorization through status")
+				Expect(actual.Status.Reinstall.ObservedGeneration).To(Equal("backup-install"))
+				Expect(clusterInstance.Status.Reinstall.ObservedGeneration).To(Equal("backup-install"))
+				Expect(actual.Annotations).ToNot(HaveKey(ci.BareMetalHostReinstallAnnotation))
+			} else {
+				Expect(err).ToNot(HaveOccurred())
+				Expect(actual.Status.Reinstall.ObservedGeneration).To(Equal("gen-2"))
+				Expect(ci.BareMetalHostReinstallLifecycle(actual)).To(Equal("restored-uid:gen-2"))
+			}
+		},
+		Entry("persists checkpoint and completion", false),
+		Entry("metadata failure does not advance completion", true),
+	)
 
 	It("should update ObservedGeneration if it differs from Spec.Reinstall.Generation", func() {
 		clusterInstance.Status.Reinstall.ObservedGeneration = "gen-1"

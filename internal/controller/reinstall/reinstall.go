@@ -395,6 +395,12 @@ func (r *ReinstallHandler) finalizeReinstallRequest(
 		return fmt.Errorf("encountered an error determining the ClusterInstance Spec changes, error: %w", err)
 	}
 
+	// A restored status may arrive independently of the ClusterInstance. Record
+	// the actual completed teardown before status can authorize power initialization.
+	if err := ci.RecordBareMetalHostReinstall(ctx, r.Client, clusterInstance); err != nil {
+		return fmt.Errorf("failed to checkpoint completed reinstall: %w", err)
+	}
+
 	patch := client.MergeFrom(clusterInstance.DeepCopy())
 	updateRequired := false
 
