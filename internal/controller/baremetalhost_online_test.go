@@ -99,6 +99,11 @@ var _ = Describe("BareMetalHost apply safety", func() {
 				Expect(errors.Unwrap(err)).To(MatchError(fieldError),
 					"a malformed power value must retain its type error so the bad persisted data can be diagnosed")
 			}
+			if _, _, fieldError := unstructured.NestedNullCoercingStringMap(
+				desired.Object, "metadata", "annotations"); fieldError != nil {
+				Expect(errors.Unwrap(err)).To(MatchError(fieldError),
+					"invalid rendered annotations must retain the underlying type error")
+			}
 			Expect(result).To(Equal(controllerutil.OperationResultNone),
 				"a rejected BMH apply must not report a successful resource change")
 			Expect(writes).To(BeZero(),
@@ -125,12 +130,46 @@ var _ = Describe("BareMetalHost apply safety", func() {
 		Entry("malformed online value on an initialized host", func() {
 			current.Object["spec"].(map[string]interface{})["online"] = "false"
 		}, nil, "failed to read existing BMH spec.online"),
+		Entry("malformed annotation value", func() {
+			desired.Object["metadata"].(map[string]interface{})["annotations"] = map[string]interface{}{
+				"example.com/valid": "keep", "example.com/invalid": int64(55),
+			}
+		}, nil, "invalid rendered BMH metadata.annotations"),
+		Entry("malformed annotation map", func() {
+			desired.Object["metadata"].(map[string]interface{})["annotations"] = "invalid"
+		}, nil, "invalid rendered BMH metadata.annotations"),
 		Entry("unreadable managed fields", func() {
 			current.SetManagedFields([]metav1.ManagedFieldsEntry{{
 				Manager: ClusterInstanceFieldManager, Operation: metav1.ManagedFieldsOperationApply,
 				FieldsV1: metav1.NewFieldsV1(`{"f:spec":"not-a-field-map"}`),
 			}})
 		}, nil, "failed to read BMH online field ownership"),
+	)
+
+	DescribeTable("preserves template annotations while initializing power",
+		func(present bool, annotations any, expected map[string]string) {
+			if present {
+				desired.Object["metadata"].(map[string]interface{})["annotations"] = annotations
+			}
+			original := desired.DeepCopy()
+			prepared, err := prepareBareMetalHostApply(cluster, *desired)
+			Expect(err).ToNot(HaveOccurred(), "valid or absent annotations must permit power initialization")
+			Expect(prepared.GetAnnotations()).To(HaveKeyWithValue(bmhOnlineInitializedAnnotation, string(cluster.UID)),
+				"initialization must record its lifecycle alongside the template annotations")
+			Expect(prepared.GetAnnotations()).To(HaveLen(len(expected)+1),
+				"initialization must retain every template annotation and add only its marker")
+			for key, value := range expected {
+				Expect(prepared.GetAnnotations()).To(HaveKeyWithValue(key, value),
+					"initialization must preserve the template annotation %s", key)
+			}
+			Expect(desired.Object).To(Equal(original.Object), "preparation must not mutate the rendered template")
+		},
+		Entry("absent annotations", false, nil, nil),
+		Entry("null annotations", true, nil, nil),
+		Entry("valid annotations", true,
+			map[string]interface{}{"example.com/note": "keep"}, map[string]string{"example.com/note": "keep"}),
+		Entry("null annotation value", true,
+			map[string]interface{}{"example.com/note": nil}, map[string]string{"example.com/note": ""}),
 	)
 
 	type lifecycleCase struct {

@@ -119,7 +119,10 @@ func prepareBareMetalHostApply(
 	}
 
 	prepared := object.DeepCopy()
-	annotations := prepared.GetAnnotations()
+	annotations, _, err := unstructured.NestedNullCoercingStringMap(prepared.Object, "metadata", "annotations")
+	if err != nil {
+		return nil, fmt.Errorf("invalid rendered BMH metadata.annotations: %w", err)
+	}
 	if annotations == nil {
 		annotations = make(map[string]string)
 	}
