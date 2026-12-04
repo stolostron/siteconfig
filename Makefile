@@ -179,13 +179,31 @@ test-coverage:
 	awk 'NR==1{print; next} {print | "sort -u"}' test-coverage.out > sorted-coverage.out
 	mv sorted-coverage.out test-coverage.out
 
+# Run an isolated API server and etcd; this never uses the current kubeconfig.
+.PHONY: test-integration-deps
+test-integration-deps: ## Download the local API-server test binaries matching the Kubernetes minor in go.mod.
+ifeq ($(strip $(KUBEBUILDER_ASSETS)),)
+test-integration-deps: envtest
+	@"$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)/k8s" -p path
+endif
+
+.PHONY: test-integration
+test-integration: test-integration-deps ## Test generated CRD persistence and validation in a local API server.
+	@set -e; assets="$(KUBEBUILDER_ASSETS)"; \
+	if [ -z "$$assets" ]; then \
+		assets=$$("$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)/k8s" -i -p path); \
+	fi; \
+	test -n "$$assets"; \
+	unset TEST_ASSET_KUBE_APISERVER TEST_ASSET_ETCD TEST_ASSET_KUBECTL; \
+	KUBEBUILDER_ASSETS="$$assets" go test -mod=vendor -tags=integration -count=1 -v ./test/integration/...
+
 .PHONY: ci-test-unit
 ci-test-unit:
 	gotestsum --jsonfile-timing-events=$(unit_test_json_output) --format short-verbose -- -p 1 -v $(TESTFLAGS) \
 		./...
 
 .PHONY: ci-job
-ci-job: common-deps-update generate fmt vet golangci-lint unittest test-envtest test-tool-installation shellcheck bashate enhancement-lint bundle-check
+ci-job: common-deps-update generate fmt vet golangci-lint unittest test-envtest test-integration test-tool-installation shellcheck bashate enhancement-lint bundle-check
 
 ##@ Build
 
