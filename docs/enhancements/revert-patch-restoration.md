@@ -9,7 +9,7 @@ approvers:
 api-approvers:
   - "@sakhoury"
 creation-date: 2026-10-28
-last-updated: 2026-10-29
+last-updated: 2026-12-03
 status: provisional
 tracking-link:
   - https://issues.redhat.com/browse/CNF-22913
@@ -103,8 +103,8 @@ namespace/name to resume recovery even when its Kubernetes UID has changed.
 2. Restoring an entire historical object or undoing unrelated writers' changes.
 3. Preserving later changes to tracked fields: their saved baselines win on
    restoration, including entire tracked lists and atomic maps.
-4. Cooperative ownership of rendered fields during active reconciliation;
-   existing forced SSA behavior remains.
+4. General cooperative ownership of rendered fields during active reconciliation;
+   forced SSA remains, subject to the BMH power-initialization exception below.
 5. Transactional cleanup across resources, protection from external deletion,
    or automatic translation of incompatible API schemas.
 6. Adding a new external backup store.
@@ -164,7 +164,8 @@ of API version, with an optional wildcard path filter:
 * **Kind + path exclusion:** adopt the resource, but omit matching paths from
   recovery tracking. SiteConfig still applies changes to those paths; their
   original values are not saved or restored. Excluded paths retain normal SSA
-  behavior, including removal or defaulting when omitted from a template.
+  behavior, including removal or defaulting when omitted from a template,
+  subject to the BMH power-initialization exception below.
   Other tracked paths are restored normally, and the adopted resource is
   released rather than deleted during cleanup.
 
@@ -226,13 +227,15 @@ The scope includes all actual SiteConfig changes outside excluded paths:
   already-restored fields need no further change.
 * Status and system metadata are excluded. Templates adopting existing resources
   must not explicitly manage status, finalizers, or owner references.
-* Active reconciliation retains forced SSA: rendered values win while the CI
-  is active. Recovery data supplies the original values SSA ownership alone
-  cannot recover; it does not change active reconciliation into cooperative
+* Active reconciliation retains forced SSA for ordinary fields: rendered
+  values win while the CI is active. BMH `spec.online` follows the separate
+  initialization contract below. Recovery data supplies original values SSA
+  ownership alone cannot recover; it does not otherwise introduce cooperative
   ownership of rendered fields.
-* Template omission restores the removed field's baseline immediately and
-  releases its recovery tracking. The SSA request first marks that field as
-  retiring while retaining its current value, so required fields remain valid.
+* Except for BMH `spec.online`, template omission restores the removed
+  field's baseline immediately and releases its recovery tracking. The SSA
+  request first marks that field as retiring while retaining its current
+  value, so required fields remain valid.
   A guarded patch restores the baseline and releases SSA ownership and recovery
   tracking together, even if the value is already restored. An interrupted
   reconciliation completes retirement before the next apply. This partial
@@ -240,6 +243,30 @@ The scope includes all actual SiteConfig changes outside excluded paths:
   A field changed again later gets a new baseline.
   Initially equal fields are also preserved if SSA omission would otherwise
   remove their pre-existing value.
+
+#### BareMetalHost Power Initialization
+
+BMH `spec.online` follows the
+[power-initialization contract](../baremetalhost_power_management.md): its
+rendered value initializes power once per installation/host association, after
+which the installer or power controller manages the live value. A confirmed
+new reinstall can initialize it again. Later template changes or omission of
+`online` within that initialized lifecycle must neither reapply the template
+default nor restore a saved baseline.
+
+When initial adoption changes `online`, capture its original value before that
+write and retain it for explicit cleanup. The SSA ownership handoff, later
+internal omission from apply requests, and removal from a custom template must
+not retire this field or discard its cleanup baseline. Restoration exclusions
+may disable baseline tracking, but do not turn `online` into a continuously
+managed template field. Existing/legacy hosts without an original baseline
+cannot acquire one by inferring it from initialization or managed-field records.
+
+CI deletion, manifest pruning and eligible reinstall cleanup can restore that
+captured value under the ordinary ownership and atomic-restoration guards.
+This explicit cleanup is separate from metadata updates during an installation.
+The restoration implementation must preserve this distinction; this proposal
+does not replace the power-initialization behavior with generic field retirement.
 
 #### Recovery Annotation and Examples
 
@@ -261,8 +288,8 @@ escaping `~` as `~0` and `/` as `~1`. Optional `retiring` marks pending field
 restoration; optional `parents` lists maps introduced by SiteConfig, which are
 removed only if empty so other writers' entries survive.
 
-**Example: change power and cleaning intent.** An inventory BMH initially
-has `spec.online: false` and `spec.automatedCleaningMode: disabled`. CI
+**Example: initial adoption changes power and cleaning intent.** An inventory
+BMH initially has `spec.online: false` and `spec.automatedCleaningMode: disabled`. CI
 `example-cluster/example-cluster` renders `online: true` and
 `automatedCleaningMode: metadata`. Its recovery annotation contains the following
 JSON, shown expanded for readability (the stored annotation is compact):
@@ -287,8 +314,9 @@ changed fields. The missing `original` on the ownership label means restoration
 removes that label; `online` is restored to `false` and `automatedCleaningMode`
 to `disabled`.
 
-**Example: generated restoration request.** For the example above, assume the
-live values are still those rendered, the resource version when last modified
+**Example: generated cleanup restoration request.** During explicit CI
+deletion, pruning or eligible reinstall cleanup for the example above, assume
+the live values are still those rendered, the resource version when last modified
 by SiteConfig is `12345`, and unrelated labels/annotations keep those maps
 nonempty. The controller generates a JSON Patch with the following operations.
 `<current BMH UID>` stands for the actual UID, not a literal value sent to the
@@ -312,8 +340,10 @@ survives. A write between observation and patch submission invalidates the
 resource-version guard and causes a fresh-read retry.
 
 During interrupted field retirement,
-`{"path":"/spec/online","original":false,"retiring":true}` means the
-template omitted `online` and its original value must now be restored.
+`{"path":"/spec/automatedCleaningMode","original":"disabled","retiring":true}`
+means the template omitted `automatedCleaningMode` and its original value must
+now be restored. BMH `online` is not retired by omission during an active
+installation; its saved baseline remains available for explicit cleanup.
 
 #### Atomic Restoration and Completion
 
@@ -477,6 +507,9 @@ hardware provisioning, or cluster lifecycle manager behavior.
   `extraAnnotations`; and created/legacy versus adopted disposition.
 - Initial capture, repeat apply without baseline overwrite, and interrupted
   field retirement.
+- BMH power initialization and handoff preserve live `online` during later
+  template changes/omission, retain any captured cleanup baseline, and restore
+  it only during explicit cleanup; exclusions do not re-enable active power control.
 - Exclusion-rule validation, including invalid path filters and explicitly
   empty `paths` lists.
 - Per-resource conflicts, `restoration-failed` status for restoration errors,
