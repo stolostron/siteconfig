@@ -156,9 +156,10 @@ func run(metricsAddr, metricsCertDir, clusterInstanceWebhookCertDir, probeAddr s
 		return fmt.Errorf("failed to fetch cluster TLS security profile: %w", err)
 	}
 
-	profileTLSOpt, unsupportedCiphers := openshifttls.NewTLSConfigFromProfile(tlsProfileSpec)
-	if len(unsupportedCiphers) > 0 {
-		setupLog.Warn("TLS profile contains unrecognised cipher suites", zap.Strings("ciphers", unsupportedCiphers))
+	profileTLSOpt, unsupported := openshifttls.NewTLSConfigFromProfile(tlsProfileSpec)
+	if len(unsupported) > 0 {
+		setupLog.Warn("TLS profile contains unsupported cipher suites and/or groups that will be ignored",
+			zap.Strings("unsupported", unsupported))
 	}
 
 	tlsOpts := []func(*tls.Config){profileTLSOpt}
