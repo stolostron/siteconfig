@@ -19,6 +19,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"os"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -26,7 +28,9 @@ import (
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -38,6 +42,13 @@ import (
 	"github.com/stolostron/siteconfig/api/v1alpha1"
 )
 
+func operatorNamespace() *corev1.Namespace {
+	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name: os.Getenv(operatorNamespaceEnv),
+		UID:  "operator-namespace-uid",
+	}}
+}
+
 var _ = Describe("NamespaceMonitor Reconcile", func() {
 	var (
 		c          client.Client
@@ -48,7 +59,11 @@ var _ = Describe("NamespaceMonitor Reconcile", func() {
 	)
 
 	BeforeEach(func() {
-		c = fakeclient.NewClientBuilder().WithScheme(scheme.Scheme).Build()
+		SetMCEManaged(false)
+		c = fakeclient.NewClientBuilder().
+			WithScheme(scheme.Scheme).
+			WithObjects(operatorNamespace()).
+			Build()
 		r = &NamespaceMonitor{Client: c, Scheme: scheme.Scheme, Log: testLogger}
 	})
 
@@ -86,6 +101,16 @@ var _ = Describe("NamespaceMonitor Reconcile", func() {
 		Expect(ns.Labels).To(HaveKeyWithValue("keep", "yes"))
 	})
 
+	It("does not recreate the namespace when the operator namespace is gone", func() {
+		c = fakeclient.NewClientBuilder().WithScheme(scheme.Scheme).Build()
+		r.Client = c
+
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: sharedKey})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res).To(Equal(ctrl.Result{}))
+		Expect(c.Get(ctx, sharedKey, &corev1.Namespace{})).ToNot(Succeed())
+	})
+
 	It("leaves an existing namespace that is not operator-managed unchanged", func() {
 		existing := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 			Name:   v1alpha1.SharedResourcesNamespace,
@@ -106,7 +131,7 @@ var _ = Describe("NamespaceMonitor Reconcile", func() {
 	It("requeues while the namespace is terminating", func() {
 		now := metav1.Now()
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sharedKey.Name, DeletionTimestamp: &now, Finalizers: []string{"test"}}}
-		c = fakeclient.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(ns).Build()
+		c = fakeclient.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(ns, operatorNamespace()).Build()
 		r.Client = c
 		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: sharedKey})
 		Expect(err).NotTo(HaveOccurred())
@@ -116,7 +141,7 @@ var _ = Describe("NamespaceMonitor Reconcile", func() {
 
 	It("reports read and creation failures", func() {
 		for _, phase := range []string{"get", "create"} {
-			c = fakeclient.NewClientBuilder().WithScheme(scheme.Scheme).WithInterceptorFuncs(interceptor.Funcs{
+			c = fakeclient.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(operatorNamespace()).WithInterceptorFuncs(interceptor.Funcs{
 				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 					if phase == "get" {
 						return fmt.Errorf("read denied")
@@ -172,7 +197,11 @@ var _ = Describe("EnsureSharedResourcesNamespace", func() {
 	)
 
 	BeforeEach(func() {
-		c = fakeclient.NewClientBuilder().WithScheme(scheme.Scheme).Build()
+		SetMCEManaged(false)
+		c = fakeclient.NewClientBuilder().
+			WithScheme(scheme.Scheme).
+			WithObjects(operatorNamespace()).
+			Build()
 	})
 
 	It("creates the namespace with the managed-by label when missing", func() {
@@ -184,9 +213,33 @@ var _ = Describe("EnsureSharedResourcesNamespace", func() {
 		Expect(ns.Labels).To(HaveKeyWithValue(sharedNamespaceEnforceLabel, "restricted"))
 	})
 
+	It("owns the namespace through the operator namespace for uninstall garbage collection", func() {
+		Expect(EnsureSharedResourcesNamespace(ctx, c)).To(Succeed())
+
+		ns := &corev1.Namespace{}
+		Expect(c.Get(ctx, sharedKey, ns)).To(Succeed())
+		Expect(ns.OwnerReferences).To(HaveLen(1))
+		Expect(ns.OwnerReferences[0].APIVersion).To(Equal("v1"))
+		Expect(ns.OwnerReferences[0].Kind).To(Equal("Namespace"))
+		Expect(ns.OwnerReferences[0].Name).To(Equal(os.Getenv(operatorNamespaceEnv)))
+		Expect(ns.OwnerReferences[0].UID).To(Equal(types.UID("operator-namespace-uid")))
+
+		Expect(EnsureSharedResourcesNamespace(ctx, c)).To(Succeed())
+		Expect(c.Get(ctx, sharedKey, ns)).To(Succeed())
+		Expect(ns.OwnerReferences).To(HaveLen(1))
+	})
+
+	It("does not create the namespace when the operator namespace is gone", func() {
+		c = fakeclient.NewClientBuilder().WithScheme(scheme.Scheme).Build()
+
+		err := EnsureSharedResourcesNamespace(ctx, c)
+		Expect(err).To(MatchError(ContainSubstring("operator namespace not found")))
+		Expect(c.Get(ctx, sharedKey, &corev1.Namespace{})).ToNot(Succeed())
+	})
+
 	It("returns the creation-race signal so the workqueue can requeue", func() {
 		calls := 0
-		c = fakeclient.NewClientBuilder().WithScheme(scheme.Scheme).WithInterceptorFuncs(interceptor.Funcs{
+		c = fakeclient.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(operatorNamespace()).WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				calls++
 				winner := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sharedKey.Name, Labels: map[string]string{
@@ -251,3 +304,144 @@ var _ = Describe("EnsureSharedResourcesNamespace", func() {
 		Expect(ns.Labels).To(HaveKeyWithValue(sharedNamespaceEnforceLabel, "restricted"))
 	})
 })
+
+var _ = Describe("EnsureSharedResourcesNamespace with MultiClusterEngine", func() {
+	var (
+		c         client.Client
+		ctx       = context.Background()
+		sharedKey = types.NamespacedName{Name: v1alpha1.SharedResourcesNamespace}
+	)
+
+	BeforeEach(func() {
+		SetMCEManaged(true)
+	})
+
+	AfterEach(func() {
+		SetMCEManaged(false)
+	})
+
+	It("owns the namespace through the MCE CR", func() {
+		c = mceListClient([]unstructured.Unstructured{*newMultiClusterEngine("mce", "mce-uid", false)})
+
+		Expect(EnsureSharedResourcesNamespace(ctx, c)).To(Succeed())
+
+		ns := &corev1.Namespace{}
+		Expect(c.Get(ctx, sharedKey, ns)).To(Succeed())
+		Expect(ns.OwnerReferences).To(HaveLen(1))
+		Expect(ns.OwnerReferences[0].APIVersion).To(Equal("multicluster.openshift.io/v1"))
+		Expect(ns.OwnerReferences[0].Kind).To(Equal("MultiClusterEngine"))
+		Expect(ns.OwnerReferences[0].Name).To(Equal("mce"))
+		Expect(ns.OwnerReferences[0].UID).To(Equal(types.UID("mce-uid")))
+	})
+
+	It("maps MCE lifecycle events to the shared namespace", func() {
+		reqs := sharedNamespaceReconcileRequest(ctx, newMultiClusterEngine("mce", "mce-uid", false))
+		Expect(reqs).To(HaveLen(1))
+		Expect(reqs[0].NamespacedName).To(Equal(sharedKey))
+	})
+
+	It("replaces the previous operator namespace owner with the MCE owner", func() {
+		SetMCEManaged(true)
+		c = mceListClient([]unstructured.Unstructured{*newMultiClusterEngine("mce", "mce-uid", false)})
+		thirdParty := metav1.OwnerReference{
+			APIVersion: "example.com/v1",
+			Kind:       "Widget",
+			Name:       "keep-me",
+			UID:        "keep-uid",
+		}
+		shared := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: v1alpha1.SharedResourcesNamespace,
+			Labels: map[string]string{
+				SharedResourcesNamespaceManagedByLabel: SharedResourcesNamespaceManagedByValue,
+			},
+			OwnerReferences: []metav1.OwnerReference{
+				thirdParty,
+				{
+					APIVersion: "v1",
+					Kind:       "Namespace",
+					Name:       os.Getenv(operatorNamespaceEnv),
+					UID:        "operator-namespace-uid",
+				},
+			},
+		}}
+		Expect(c.Create(ctx, shared)).To(Succeed())
+
+		Expect(EnsureSharedResourcesNamespace(ctx, c)).To(Succeed())
+
+		actual := &corev1.Namespace{}
+		Expect(c.Get(ctx, sharedKey, actual)).To(Succeed())
+		Expect(actual.OwnerReferences).To(ConsistOf(
+			thirdParty,
+			metav1.OwnerReference{
+				APIVersion: multiClusterEngineGVK.GroupVersion().String(),
+				Kind:       multiClusterEngineGVK.Kind,
+				Name:       "mce",
+				UID:        "mce-uid",
+			},
+		))
+	})
+
+	It("does not create the namespace when the MCE CR is gone", func() {
+		c = mceListClient(nil)
+
+		err := EnsureSharedResourcesNamespace(ctx, c)
+		Expect(err).To(MatchError(ContainSubstring("MultiClusterEngine not found")))
+		Expect(c.Get(ctx, sharedKey, &corev1.Namespace{})).ToNot(Succeed())
+	})
+
+	It("does not create the namespace when the MCE CR is terminating", func() {
+		c = mceListClient([]unstructured.Unstructured{*newMultiClusterEngine("mce", "mce-uid", true)})
+
+		err := EnsureSharedResourcesNamespace(ctx, c)
+		Expect(err).To(MatchError(ContainSubstring("terminating")))
+		Expect(c.Get(ctx, sharedKey, &corev1.Namespace{})).ToNot(Succeed())
+	})
+})
+
+var _ = Describe("DetectMCEManaged", func() {
+	It("returns false when the MCE API is absent", func() {
+		managed, err := DetectMCEManaged(meta.NewDefaultRESTMapper(nil))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(managed).To(BeFalse())
+	})
+
+	It("returns true when the MCE API is present", func() {
+		mapper := meta.NewDefaultRESTMapper(nil)
+		mapper.Add(multiClusterEngineGVK, meta.RESTScopeRoot)
+
+		managed, err := DetectMCEManaged(mapper)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(managed).To(BeTrue())
+	})
+})
+
+func mceListClient(items []unstructured.Unstructured) client.Client {
+	return fakeclient.NewClientBuilder().
+		WithScheme(scheme.Scheme).
+		WithObjects(operatorNamespace()).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				ul, ok := list.(*unstructured.UnstructuredList)
+				if !ok || ul.GroupVersionKind().Group != multiClusterEngineGVK.Group {
+					return c.List(ctx, list, opts...)
+				}
+				ul.Items = items
+				return nil
+			},
+		}).Build()
+}
+
+func newMultiClusterEngine(name, uid string, terminating bool) *unstructured.Unstructured {
+	mce := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "multicluster.openshift.io/v1",
+		"kind":       "MultiClusterEngine",
+		"metadata": map[string]interface{}{
+			"name": name,
+			"uid":  uid,
+		},
+	}}
+	if terminating {
+		mce.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
+	}
+	return mce
+}

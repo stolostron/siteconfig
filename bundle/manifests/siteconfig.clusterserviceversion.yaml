@@ -1297,6 +1297,14 @@ spec:
           - update
           - watch
         - apiGroups:
+          - multicluster.openshift.io
+          resources:
+          - multiclusterengines
+          verbs:
+          - get
+          - list
+          - watch
+        - apiGroups:
           - networking.k8s.io
           resources:
           - networkpolicies

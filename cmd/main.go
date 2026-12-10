@@ -198,6 +198,13 @@ func run(metricsAddr, metricsCertDir, clusterInstanceWebhookCertDir, probeAddr s
 		return fmt.Errorf("unable to start manager: %w", err)
 	}
 
+	mceManaged, err := controller.DetectMCEManaged(mgr.GetRESTMapper())
+	if err != nil {
+		return fmt.Errorf("unable to detect the MultiClusterEngine API: %w", err)
+	}
+	controller.SetMCEManaged(mceManaged)
+	setupLog.Info("Configured shared-resources namespace ownership", zap.Bool("mceManaged", mceManaged))
+
 	if err := (&openshifttls.SecurityProfileWatcher{
 		Client:                mgr.GetClient(),
 		InitialTLSProfileSpec: tlsProfileSpec,
@@ -231,8 +238,13 @@ func run(metricsAddr, metricsCertDir, clusterInstanceWebhookCertDir, probeAddr s
 	// and let the shared feature use what exists instead of blocking all reconciliation.
 	if err := controller.EnsureSharedResourcesNamespace(ctx, tmpClient); err != nil {
 		switch {
-		case stderrors.Is(err, controller.ErrSharedResourcesNamespaceTerminating):
-			setupLog.Info("Shared-resources namespace is terminating; starting manager and waiting for recreation")
+		case stderrors.Is(err, controller.ErrSharedResourcesNamespaceTerminating),
+			stderrors.Is(err, controller.ErrMultiClusterEngineNotFound),
+			stderrors.Is(err, controller.ErrMultiClusterEngineTerminating),
+			stderrors.Is(err, controller.ErrOperatorNamespaceTerminating),
+			stderrors.Is(err, controller.ErrOperatorNamespaceNotFound):
+			setupLog.Info("Leaving the shared-resources namespace unchanged during operator removal",
+				zap.Error(err))
 		case stderrors.Is(err, controller.ErrSharedResourcesNamespaceNotManaged):
 			setupLog.Info("Shared-resources namespace exists but is not managed by the SiteConfig operator; "+
 				"leaving it unchanged. Add the operator's managed-by and Pod Security labels if you want the "+

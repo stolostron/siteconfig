@@ -250,6 +250,11 @@ deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in
 undeploy: ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
 	$(KUSTOMIZE) build config/default | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
 
+.PHONY: cleanup-shared-resources
+cleanup-shared-resources: ## Delete the shared-resources namespace after a full operator uninstall. Deletes its ConfigMaps.
+	@echo "Cleaning up shared-resources namespace"
+	KUBECTL="$(KUBECTL)" FORCE="$(FORCE)" hack/cleanup-shared-resources.sh
+
 ##@ Build Dependencies
 
 ## Location to install dependencies to

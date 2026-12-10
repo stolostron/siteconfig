@@ -356,8 +356,12 @@ with this name is managed only when it already carries
 to adopt it and reports an error. A shared reference also fails validation, and
 synchronization stops with a warning event, while the namespace exists without
 that label, so a self-provisioned namespace with this name cannot supply manifests
-to spokes. Runtime label edits are not watched; startup restores these labels.
-Namespace recreation waits for a terminating namespace to disappear.
+to spokes. Namespace updates are watched; reconciliation restores the Pod Security
+label. Removing the managed-by label stops the namespace from being managed and is
+not restored automatically. Namespace recreation waits for a terminating
+namespace to disappear. The namespace is owned by the MultiClusterEngine CR when
+the MCE API is installed, or by the operator namespace in a standalone deployment;
+Kubernetes garbage collection removes it when that owner is deleted.
 
 Sync uses a fixed concurrency of `4` source reconciliations.
 
@@ -380,13 +384,29 @@ rejected by the downstream installer. Validate the migration on the target insta
 or use its supported reinstall workflow before downgrading; this feature does not
 provide an automatic in-place downgrade for installed shared-reference users.
 
-`make undeploy` removes the operator but keeps the CRDs, ClusterInstances, the
-shared namespace, and its user-created ConfigMaps. Administrators may remove the
-namespace and sources manually after confirming no remaining consumers need them.
-Copies remain owned by their ClusterInstances and are garbage-collected only when
-those owners are removed.
+`make undeploy` removes the operator. In a standalone deployment (no
+MultiClusterEngine API), the shared namespace is owned by the operator namespace,
+so Kubernetes garbage collection removes it and its user-created ConfigMaps. Back
+up any shared source ConfigMaps you need to keep before running it. On an ACM/MCE
+cluster the owner is the MultiClusterEngine CR, which `make undeploy` does not
+delete, so use `make cleanup-shared-resources` if you also need to remove the
+shared namespace. The CRDs and ClusterInstances remain, and copies remain owned by
+their ClusterInstances until those owners are removed.
 
 `make uninstall` also deletes the SiteConfig CRDs, which deletes every
 ClusterInstance of that kind; their owned copies are then garbage-collected. The
-shared namespace and its ConfigMaps are not owned by a CRD and remain until
-removed manually.
+shared namespace is not owned by a CRD; its cleanup is tied to the
+MultiClusterEngine CR (or the operator namespace in a standalone deployment) as
+described below.
+
+The shared namespace is owned by the MultiClusterEngine CR when the MCE API is
+installed. ACM/MCE uninstall deletes that CR, so Kubernetes garbage collection
+removes the shared namespace and its ConfigMaps. In a standalone deployment it is
+owned by the operator namespace and is removed when that namespace is deleted. If
+the uninstall keeps the owner, run `make cleanup-shared-resources` after the
+operator is removed. The script deletes the namespace only when it carries
+`app.kubernetes.io/managed-by: siteconfig-operator`, and refuses while the
+SiteConfig operator deployment is still present or while ClusterInstances still
+exist; pass `FORCE=true` to `make cleanup-shared-resources` to override those
+checks. Deleting the namespace also deletes every user-created ConfigMap in it, so
+run it only when no remaining consumer needs the shared sources.
