@@ -157,6 +157,21 @@ unittest:
 	@echo "Running unit tests"
 	go test -v ./...
 
+# Use vendored dependencies for these API-server integration tests.
+# setup-envtest selects the matching binaries; per-binary environment overrides are ignored.
+.PHONY: test-envtest
+test-envtest: envtest ## Test BMH field ownership against a local Kubernetes API server.
+	@set -e; \
+	KUBEBUILDER_ASSETS=$$("$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)/k8s" -p path); \
+	test -n "$$KUBEBUILDER_ASSETS"; \
+	export KUBEBUILDER_ASSETS; \
+	unset TEST_ASSET_KUBE_APISERVER TEST_ASSET_ETCD TEST_ASSET_KUBECTL; \
+	go test -mod=vendor -tags=envtest -run '^TestBareMetalHostOnlineEnvtest' -count=1 -v ./internal/controller
+
+.PHONY: test-tool-installation
+test-tool-installation: ## Verify Go tool installation honors directory overrides.
+	hack/test-tool-installation.sh
+
 .PHONY: test-coverage
 test-coverage:
 	@echo "Computing test coverage"
@@ -170,7 +185,7 @@ ci-test-unit:
 		./...
 
 .PHONY: ci-job
-ci-job: common-deps-update generate fmt vet golangci-lint unittest shellcheck bashate enhancement-lint bundle-check
+ci-job: common-deps-update generate fmt vet golangci-lint unittest test-envtest test-tool-installation shellcheck bashate enhancement-lint bundle-check
 
 ##@ Build
 
@@ -229,26 +244,31 @@ KUBECTL ?= kubectl
 KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 MOCKGEN ?= $(LOCALBIN)/mockgen
+ENVTEST ?= $(LOCALBIN)/setup-envtest
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.4.3
 CONTROLLER_TOOLS_VERSION ?= v0.20.0
 MOCKGEN_VERSION ?= v0.6.0
+# Match the Kubernetes API and controller-runtime versions in go.mod.
+ENVTEST_K8S_VERSION ?= $(shell go list -m -f '{{.Version}}' k8s.io/api | awk -F'[v.]' '{printf "1.%d", $$3}')
+ENVTEST_VERSION ?= $(shell go list -m -f '{{.Version}}' sigs.k8s.io/controller-runtime | awk -F'[v.]' '{printf "release-%d.%d", $$2, $$3}')
 
 KUSTOMIZE_INSTALL_SCRIPT ?= "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh"
 
 # go-get-tool will 'go get' any package $2 and install it to $1.
 PROJECT_DIR := $(shell dirname $(abspath $(firstword $(MAKEFILE_LIST))))
 define go-get-tool
-@[ -f $(1) ] || { \
-set -e ;\
-TMP_DIR=$$(mktemp -d) ;\
-cd $$TMP_DIR ;\
-go mod init tmp ;\
-echo "Downloading $(2)" ;\
-GOBIN=$(PROJECT_DIR)/bin GOFLAGS=-mod=mod go install $(2) ;\
-go mod tidy ;\
-rm -rf $$TMP_DIR ;\
+@[ -x "$(1)" ] || { \
+set -e; \
+tool_build_dir=$$(mktemp -d); \
+trap 'rm -rf "$$tool_build_dir"' EXIT; \
+cd "$$tool_build_dir"; \
+go mod init tmp; \
+echo "Downloading $(2)"; \
+GOBIN="$$tool_build_dir/bin" GOFLAGS=-mod=mod go install $(2); \
+mkdir -p "$(abspath $(dir $(1)))"; \
+mv "$$tool_build_dir/bin/$(notdir $(firstword $(subst @, ,$(2))))" "$(abspath $(1))"; \
 }
 endef
 
@@ -264,6 +284,10 @@ $(KUSTOMIZE): $(LOCALBIN)
 PHONY: controller-gen
 controller-gen: ## Download controller-gen locally if necessary.
 	$(call go-get-tool,$(CONTROLLER_GEN),sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_TOOLS_VERSION))
+
+.PHONY: envtest
+envtest: ## Download setup-envtest locally if necessary.
+	$(call go-get-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest@$(ENVTEST_VERSION))
 
 .PHONY: mockgen
 mockgen: ## Download mockgen locally if necessary.
