@@ -390,3 +390,51 @@ those owners are removed.
 ClusterInstance of that kind; their owned copies are then garbage-collected. The
 shared namespace and its ConfigMaps are not owned by a CRD and remain until
 removed manually.
+
+### Manual cleanup after ACM/MCE uninstall
+
+`siteconfig-shared-resources` is a shared, operator-managed namespace, not a
+per-cluster namespace. It intentionally survives ClusterInstance deletion and
+ACM/MCE uninstall because it may contain user-created source ConfigMaps, and
+ClusterInstance custom resources may still reference it. While the operator is
+running, `NamespaceMonitor` recreates the namespace if it is deleted.
+
+To remove the shared namespace as part of a complete teardown:
+
+1. Back up any source ConfigMaps that you need to keep:
+
+   ```sh
+   oc get configmap -n siteconfig-shared-resources -o yaml > siteconfig-shared-resources-backup.yaml
+   ```
+
+2. Delete the ClusterInstances, or the SiteConfig CRD, while the SiteConfig
+   operator is still running so their finalizers clean up owned resources and
+   per-cluster copies:
+
+   ```sh
+   oc delete clusterinstance -A --all
+   # or:
+   oc delete crd clusterinstances.siteconfig.open-cluster-management.io
+   ```
+
+3. Uninstall ACM/MCE: delete the MCH/MCE resource first, then the operator/CSV.
+
+4. Confirm the SiteConfig operator/CSV is gone. If it is still running,
+   `NamespaceMonitor` can recreate the namespace after deletion.
+
+5. Delete the shared namespace:
+
+   ```sh
+   oc delete namespace siteconfig-shared-resources
+   ```
+
+6. Verify that the namespace and its ConfigMaps are gone:
+
+   ```sh
+   oc get namespace siteconfig-shared-resources
+   oc get configmap -n siteconfig-shared-resources
+   ```
+
+Deleting the namespace deletes the user-created source ConfigMaps in it. If
+ClusterInstances remain, they lose the shared sources used for future
+reconciliation; keep or back up the source ConfigMaps first.
