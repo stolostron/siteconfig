@@ -35,7 +35,7 @@ require (
 	golang.org/x/exp v0.0.0-20251219203646-944ab1f22d93
 	golang.org/x/sync v0.25.0
 	k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3
-	open-cluster-management.io/api v1.2.0
+	open-cluster-management.io/api v1.4.0
 	sigs.k8s.io/yaml v1.6.0
 )
 
