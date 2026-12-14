@@ -940,6 +940,14 @@ func (r *ClusterInstanceReconciler) handleRenderTemplates(
 		return
 	}
 
+	// Keep the installer's manifest-reference field at its install-time value. Installer webhooks
+	// reject a post-install change to that field, and the ClusterInstance reference drives copies
+	// and policy independently.
+	if err = r.preserveInstallerManifestRefs(ctx, log, clusterInstance, objects); err != nil {
+		log.Error("failed to preserve installer manifest references", zap.Error(err))
+		return
+	}
+
 	// Prune resources in descending order of sync-wave
 	if ok, err = r.pruneManifests(ctx, log, clusterInstance, objects.GetPruneObjects()); !ok || err != nil {
 		return
