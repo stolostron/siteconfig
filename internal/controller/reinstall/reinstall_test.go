@@ -106,7 +106,7 @@ var _ = Describe("isRequestProcessed", func() {
 	})
 })
 
-var _ = Describe("isNewRequest", func() {
+var _ = Describe("IsNewRequest", func() {
 	var (
 		clusterInstance *v1alpha1.ClusterInstance
 	)
@@ -127,17 +127,17 @@ var _ = Describe("isNewRequest", func() {
 
 	It("should return true if reinstall status is nil", func() {
 		clusterInstance.Status.Reinstall = nil
-		Expect(isNewRequest(clusterInstance)).To(BeTrue())
+		Expect(IsNewRequest(clusterInstance)).To(BeTrue())
 	})
 
 	It("should return true if in-progress generation does not match reinstall generation", func() {
 		clusterInstance.Status.Reinstall.InProgressGeneration = "5678"
-		Expect(isNewRequest(clusterInstance)).To(BeTrue())
+		Expect(IsNewRequest(clusterInstance)).To(BeTrue())
 	})
 
 	It("should return false if in-progress generation matches reinstall generation", func() {
 		clusterInstance.Status.Reinstall.InProgressGeneration = "1234"
-		Expect(isNewRequest(clusterInstance)).To(BeFalse())
+		Expect(IsNewRequest(clusterInstance)).To(BeFalse())
 	})
 
 	It("should return true if request is processed but InProgressGeneration is empty", func() {
@@ -148,7 +148,7 @@ var _ = Describe("isNewRequest", func() {
 			ObservedGeneration:   "1234",
 			InProgressGeneration: "",
 		}
-		Expect(isNewRequest(clusterInstance)).To(BeTrue())
+		Expect(IsNewRequest(clusterInstance)).To(BeTrue())
 	})
 })
 

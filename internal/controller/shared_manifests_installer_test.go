@@ -38,7 +38,8 @@ import (
 )
 
 // Simulate a rejecting installer admission webhook, then exercise the existing
-// suppression path.
+// suppression path. The ClusterInstance is not provisioned so installer reference
+// preservation is inactive; preservation is covered by TestPreserveInstallerManifestRefs.
 func TestDayNInstallerSuppression(t *testing.T) {
 	for _, kind := range []string{"AgentClusterInstall", "ImageClusterInstall"} {
 		t.Run(kind, func(t *testing.T) {
@@ -62,7 +63,6 @@ func TestDayNInstallerSuppression(t *testing.T) {
 					TemplateRefs:           []v1alpha1.TemplateRef{{Name: "template", Namespace: "cluster"}},
 					ExtraManifestsRefs:     []v1alpha1.ExtraManifestReference{{Name: "new", Namespace: v1alpha1.SharedResourcesNamespace}},
 				},
-				Status: v1alpha1.ClusterInstanceStatus{Conditions: []metav1.Condition{{Type: string(v1alpha1.ClusterProvisioned), Status: metav1.ConditionTrue, Reason: string(v1alpha1.Completed)}}},
 			}
 			template := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "template", Namespace: "cluster"}, Data: map[string]string{"installer": fmt.Sprintf(`apiVersion: extensions.hive.openshift.io/%s
 kind: %s

@@ -86,7 +86,7 @@ func (r *ReinstallHandler) ProcessRequest(
 	reinstallRequestProcessedCondition := findReinstallStatusCondition(clusterInstance,
 		v1alpha1.ReinstallRequestProcessed)
 
-	if reinstallRequestProcessedCondition == nil || isNewRequest(clusterInstance) {
+	if reinstallRequestProcessedCondition == nil || IsNewRequest(clusterInstance) {
 		log.Info("New reinstall request detected")
 		if err = initializeReinstallStatus(ctx, r.Client, log, clusterInstance); err != nil {
 			log.Error("Failed to initialize Reinstall Status", zap.Error(err))
@@ -219,7 +219,10 @@ func isRequestProcessed(clusterInstance *v1alpha1.ClusterInstance) bool {
 		isProcessed && cond.Status != metav1.ConditionUnknown
 }
 
-func isNewRequest(clusterInstance *v1alpha1.ClusterInstance) bool {
+// IsNewRequest reports whether the current reinstall request has not yet been recorded as in
+// progress. Rendering must not resume, and installer references must not be preserved, while a
+// request is still pending.
+func IsNewRequest(clusterInstance *v1alpha1.ClusterInstance) bool {
 
 	reinstallStatus := clusterInstance.Status.Reinstall
 
