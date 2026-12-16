@@ -40,6 +40,12 @@ rules:
   - patch
   - update
 - apiGroups:
+  - authorization.k8s.io
+  resources:
+  - subjectaccessreviews
+  verbs:
+  - create
+- apiGroups:
   - cluster.open-cluster-management.io
   resources:
   - managedclusters
@@ -146,6 +152,18 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - siteconfig.open-cluster-management.io
+  resources:
+  - baremetalhostallocations
+  verbs:
+  - allocate
+- apiGroups:
+  - siteconfig.open-cluster-management.io
+  resources:
+  - clusterinstanceprovisioning
+  verbs:
+  - provision
 - apiGroups:
   - siteconfig.open-cluster-management.io
   resources:
