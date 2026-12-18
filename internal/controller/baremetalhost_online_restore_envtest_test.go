@@ -77,7 +77,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testOlderRestoration(t *testing.T) {
 				apply(restored, false)
 				f.assertOnline(t, desired, !initial)
 				g.Expect(f.read(t, desired).GetAnnotations()).To(HaveKeyWithValue(
-					bmhOnlineInitializedAnnotation, string(restored.UID)+":backup-generation"),
+					ci.BareMetalHostOnlineInitializedAnnotation, string(restored.UID)+":backup-generation"),
 					"the adopted host must establish a baseline against the restored status without replaying power")
 				for _, note := range []string{"first-update", "after-restart"} {
 					desired.SetAnnotations(map[string]string{"example.com/note": note})
@@ -95,7 +95,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testOlderRestoration(t *testing.T) {
 				apply(restored, false)
 				f.assertOnline(t, desired, !initial)
 				g.Expect(f.read(t, desired).GetAnnotations()).To(HaveKeyWithValue(
-					bmhOnlineInitializedAnnotation, string(restored.UID)+":second-backup-generation"),
+					ci.BareMetalHostOnlineInitializedAnnotation, string(restored.UID)+":second-backup-generation"),
 					"a second restore must adopt its lifecycle without replaying the template power default")
 				restored.Spec.Reinstall = &v1alpha1.ReinstallSpec{Generation: "intentional-reinstall"}
 				restored.Status.Reinstall = &v1alpha1.ReinstallStatus{ObservedGeneration: "intentional-reinstall"}

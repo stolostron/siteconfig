@@ -19,6 +19,7 @@ package errors
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 )
@@ -39,6 +40,7 @@ func (e *ClusterInstanceError) Error() string {
 const (
 	ErrorTypeNotOwnedObject              = "NOT_OWNED_OBJECT"
 	ErrorTypeDeletionTimeout             = "DELETION_TIMEOUT"
+	ErrorTypeRestorationConflict         = "RESTORATION_CONFLICT"
 	ErrorTypeManagedClusterNotInManifest = "MANAGED_CLUSTER_NOT_IN_MANIFEST"
 	ErrorTypeUnknown                     = ""
 )
@@ -108,6 +110,61 @@ func IsNotOwnedObject(err error) bool {
 // IsDeletionTimeoutError checks if an error contains a DeletionTimeoutError.
 func IsDeletionTimeoutError(err error) bool {
 	return isErrorOfType(err, ErrorTypeDeletionTimeout)
+}
+
+// NewRestorationConflictError identifies restoration failures requiring explicit
+// correction and unpause. API transport errors and version races are retried.
+func NewRestorationConflictError(resourceID, reason string) error {
+	return New(ErrorTypeRestorationConflict, fmt.Sprintf("cannot restore resource (%s): %s", resourceID, reason))
+}
+
+// IsRestorationConflictError reports a conflict, including in aggregated manifest errors.
+func IsRestorationConflictError(err error) bool {
+	return isErrorOfType(err, ErrorTypeRestorationConflict)
+}
+
+type restorationError struct{ cause error }
+
+func (e *restorationError) Error() string { return e.cause.Error() }
+func (e *restorationError) Unwrap() error { return e.cause }
+
+// WrapRestorationError distinguishes restoration failures from legacy deletion
+// failures while preserving API error types and conflict details.
+func WrapRestorationError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &restorationError{cause: err}
+}
+
+// IsRestorationError also recognizes errors aggregated across manifests.
+func IsRestorationError(err error) bool {
+	var restoreErr *restorationError
+	if errors.As(err, &restoreErr) {
+		return true
+	}
+	var agg utilerrors.Aggregate
+	if errors.As(err, &agg) {
+		if slices.ContainsFunc(agg.Errors(), IsRestorationError) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsOnlyRestorationError reports whether every error, including each one
+// aggregated across manifests, is a restoration error. A transient restoration
+// error must not mask an ordinary failure reported in the same cleanup pass.
+func IsOnlyRestorationError(err error) bool {
+	var agg utilerrors.Aggregate
+	if errors.As(err, &agg) {
+		causes := agg.Errors()
+		return len(causes) > 0 && !slices.ContainsFunc(causes, func(cause error) bool {
+			return !IsOnlyRestorationError(cause)
+		})
+	}
+	var restoreErr *restorationError
+	return errors.As(err, &restoreErr)
 }
 
 // IsManagedClusterNotInManifestError checks if an error indicates the ManagedCluster

@@ -175,6 +175,13 @@ and etcd. By default, it downloads binaries under `bin/` for the Kubernetes mino
 version derived from `k8s.io/api` in `go.mod`. Set `ENVTEST_K8S_VERSION` to select
 an exact patch or `KUBEBUILDER_ASSETS` to use preinstalled binaries offline.
 
+The same target runs the `internal/controller` tests whose names end in `Integration`.
+They verify rendered-resource lifecycle and resource restoration against the real API
+server, including SSA field ownership, CRD defaults, atomic maps, associative lists,
+restoration exclusions, concurrent writes, annotation limits, and transitions between
+served API versions. Their BareMetalHost schema is a focused fixture; they do not run
+the BareMetalHost operator or provision hardware.
+
 ### Test Organization
 
 - Place unit tests in `*_test.go` files alongside the code they test

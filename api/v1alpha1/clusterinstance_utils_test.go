@@ -19,7 +19,43 @@ package v1alpha1
 import (
 	"reflect"
 	"testing"
+
+	"k8s.io/utils/ptr"
 )
+
+func TestManifestIdentityAcrossAPIVersions(t *testing.T) {
+	original := &ManifestReference{APIGroup: ptr.To("metal3.io/v1alpha1"), Kind: "BareMetalHost", Name: "host", Namespace: "inventory"}
+	for _, tc := range []struct {
+		name   string
+		change func(*ManifestReference)
+		match  bool
+	}{
+		{"same version", func(*ManifestReference) {}, true},
+		{"new version", func(m *ManifestReference) { m.APIGroup = ptr.To("metal3.io/v1beta1") }, true},
+		{"other group", func(m *ManifestReference) { m.APIGroup = ptr.To("other.io/v1alpha1") }, false},
+		{"invalid version", func(m *ManifestReference) { m.APIGroup = ptr.To("metal3.io/v1/invalid") }, false},
+		{"missing version", func(m *ManifestReference) { m.APIGroup = nil }, false},
+		{"other kind", func(m *ManifestReference) { m.Kind = "Other" }, false},
+		{"other name", func(m *ManifestReference) { m.Name = "other" }, false},
+		{"other namespace", func(m *ManifestReference) { m.Namespace = "other" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := *original
+			tc.change(&other)
+			if original.MatchesIdentity(&other) != tc.match || other.MatchesIdentity(original) != tc.match {
+				t.Fatalf("unexpected identity match for %#v", other)
+			}
+		})
+	}
+	if original.MatchesIdentity(nil) || (*ManifestReference)(nil).MatchesIdentity(original) {
+		t.Fatal("nil references must not match")
+	}
+	core := ManifestReference{APIGroup: ptr.To("v1"), Kind: "ConfigMap", Name: "config"}
+	copy := core
+	if !core.MatchesIdentity(&copy) {
+		t.Fatal("core resources must match")
+	}
+}
 
 func TestClusterInstanceSpecExtraAnnotationSearch(t *testing.T) {
 	tests := []struct {

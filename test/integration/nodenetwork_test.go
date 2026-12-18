@@ -197,6 +197,29 @@ func TestNodeTemplateDataSchema(t *testing.T) {
 			g.Expect(c.Create(ctx, u, client.FieldValidation("Strict"))).To(MatchError(ContainSubstring(tc.field)))
 		})
 	}
+	for _, tc := range []struct {
+		name, group string
+		valid       bool
+	}{
+		{"exclusion-core-group", "", true},
+		{"exclusion-named-group", "metal3.io", true},
+		{"exclusion-group-with-version", "apps/v1", false},
+		{"exclusion-uppercase-group", "Metal3.io", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx, cancel := context.WithTimeout(context.Background(), apiTimeout)
+			t.Cleanup(cancel)
+			ci := schemaClusterInstance(tc.name)
+			ci.Spec.RestorationExclusions = []v1alpha1.RestorationExclusion{{Group: tc.group, Kind: "ConfigMap"}}
+			err := c.Create(ctx, ci)
+			if !tc.valid {
+				g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected rejection, got %v", err)
+				return
+			}
+			g.Expect(err).To(Succeed(), "create ClusterInstance with a valid exclusion group")
+		})
+	}
 	t.Run("null-write-paths", func(t *testing.T) {
 		testNodeTemplateDataWritePaths(t, env, c)
 	})

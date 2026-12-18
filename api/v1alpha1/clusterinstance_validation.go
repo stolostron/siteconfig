@@ -143,6 +143,7 @@ var (
 		"/extraLabels",
 		"/suppressedManifests",
 		"/pruneManifests",
+		"/restorationExclusions",
 		"/clusterImageSetNameRef",
 		"/holdInstallation", // Allow toggling HoldInstallation (only true→false is valid, enforced in webhook)
 		// Day-N references drive local copies for policy; installers validate rendered changes.
@@ -191,6 +192,10 @@ func ValidateClusterInstance(clusterInstance *ClusterInstance) error {
 		if len(node.TemplateRefs) == 0 {
 			return fmt.Errorf("missing node-level template reference for node %q", node.HostName)
 		}
+	}
+
+	if err := ValidateRestorationExclusions(clusterInstance.Spec.RestorationExclusions); err != nil {
+		return err
 	}
 
 	// Validate JSON fields in the spec.

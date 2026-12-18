@@ -874,6 +874,40 @@ spec:
                 - generation
                 - preservationMode
                 type: object
+              restorationExclusions:
+                description: |-
+                  RestorationExclusions opts Kinds or wildcard field paths out of restoration
+                  for cluster-level and node-level rendered resources. Whole-Kind exclusions
+                  retain apply/delete behavior. Core Secrets are always excluded from adoption.
+                items:
+                  description: RestorationExclusion opts a resource Kind or selected
+                    paths out of restoration.
+                  properties:
+                    group:
+                      description: Group is the API group, or an empty string for
+                        core resources. Versions are ignored.
+                      maxLength: 253
+                      pattern: ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      type: string
+                    kind:
+                      description: Kind is the resource Kind to match.
+                      pattern: ^[A-Za-z][A-Za-z0-9]*$
+                      type: string
+                    paths:
+                      description: |-
+                        Paths are wildcard JSON Pointer filters. Omit to use the existing apply/delete
+                        lifecycle for the whole Kind. Otherwise matching paths are not saved or restored.
+                        Within a segment * matches characters; a complete ** segment matches descendants.
+                        Lists and atomic maps are excluded as whole values if any part matches.
+                      items:
+                        type: string
+                      minItems: 1
+                      type: array
+                  required:
+                  - group
+                  - kind
+                  type: object
+                type: array
               serviceNetwork:
                 description: ServiceNetwork is the list of IP address pools for services.
                 items:

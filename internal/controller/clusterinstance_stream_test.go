@@ -71,6 +71,17 @@ var _ = Describe("multi-document template reconciliation", func() {
 		rejectName = ""
 		base := createSSAMockClient()
 		c = interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.CreateOption) error {
+				options := (&client.CreateOptions{}).ApplyOptions(opts)
+				if len(options.DryRun) > 0 {
+					operations = append(operations, "validate:"+object.GetName())
+					if object.GetName() == rejectName {
+						return fmt.Errorf("simulated API validation failure")
+					}
+					return nil
+				}
+				return c.Create(ctx, object, opts...)
+			},
 			Patch: func(ctx context.Context, c client.WithWatch, object client.Object, patch client.Patch, opts ...client.PatchOption) error {
 				if patch.Type() == "application/apply-patch+yaml" {
 					options := &client.PatchOptions{}

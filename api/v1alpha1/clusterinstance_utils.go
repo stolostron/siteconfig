@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // ExtraAnnotationSearch Looks up a specific manifest Annotation for this cluster
@@ -54,15 +55,19 @@ func (node *NodeSpec) ExtraLabelSearch(kind string, cluster *ClusterInstanceSpec
 }
 
 // MatchesIdentity checks if two ManifestReference objects are equal based on identifying fields.
-// These fields are APIGroup, Kind, Name, and Namespace.
+// Identity is API group, Kind, Name, and Namespace. APIGroup stores a full
+// group/version, but served versions are representations of the same resource.
 func (m *ManifestReference) MatchesIdentity(other *ManifestReference) bool {
 	if m == nil || other == nil {
 		return false
 	}
 
-	// Safely compare APIGroup pointers
-	APIGroupMatches := m.APIGroup == nil && other.APIGroup == nil ||
-		m.APIGroup != nil && other.APIGroup != nil && *m.APIGroup == *other.APIGroup
+	APIGroupMatches := m.APIGroup == nil && other.APIGroup == nil
+	if m.APIGroup != nil && other.APIGroup != nil {
+		left, leftErr := schema.ParseGroupVersion(*m.APIGroup)
+		right, rightErr := schema.ParseGroupVersion(*other.APIGroup)
+		APIGroupMatches = leftErr == nil && rightErr == nil && left.Group == right.Group
+	}
 
 	// Compare identifying fields
 	return APIGroupMatches &&

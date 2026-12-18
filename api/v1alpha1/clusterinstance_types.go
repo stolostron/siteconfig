@@ -173,6 +173,26 @@ type ExtraManifestReference struct {
 	Namespace string `json:"namespace,omitempty"`
 }
 
+// RestorationExclusion opts a resource Kind or selected paths out of restoration.
+type RestorationExclusion struct {
+	// Group is the API group, or an empty string for core resources. Versions are ignored.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +required
+	Group string `json:"group"`
+	// Kind is the resource Kind to match.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z][A-Za-z0-9]*$`
+	// +required
+	Kind string `json:"kind"`
+	// Paths are wildcard JSON Pointer filters. Omit to use the existing apply/delete
+	// lifecycle for the whole Kind. Otherwise matching paths are not saved or restored.
+	// Within a segment * matches characters; a complete ** segment matches descendants.
+	// Lists and atomic maps are excluded as whole values if any part matches.
+	// +kubebuilder:validation:MinItems=1
+	// +optional
+	Paths []string `json:"paths,omitempty"`
+}
+
 // HostNetworkAttachmentTemplate defines a template for rendering a HostNetworkAttachment CR.
 // It wraps the BMO HostNetworkAttachmentSpec and adds a name for rendering purposes.
 type HostNetworkAttachmentTemplate struct {
@@ -540,6 +560,12 @@ type ClusterInstanceSpec struct {
 	// +optional
 	PruneManifests []ResourceRef `json:"pruneManifests,omitempty"`
 
+	// RestorationExclusions opts Kinds or wildcard field paths out of restoration
+	// for cluster-level and node-level rendered resources. Whole-Kind exclusions
+	// retain apply/delete behavior. Core Secrets are always excluded from adoption.
+	// +optional
+	RestorationExclusions []RestorationExclusion `json:"restorationExclusions,omitempty"`
+
 	// CPUPartitioning determines if a cluster should be setup for CPU workload partitioning at install time.
 	// When this field is set the cluster will be flagged for CPU Partitioning allowing users to segregate workloads to
 	// specific CPU Sets. This does not make any decisions on workloads it only configures the nodes to allow CPU
@@ -609,6 +635,7 @@ const (
 	ManifestDeleted            = "deleted"
 	ManifestDeletionInProgress = "deletion-in-progress"
 	ManifestDeletionFailure    = "deletion-failed"
+	ManifestRestorationFailure = "restoration-failed"
 	ManifestDeletionTimedOut   = "deletion-attempt-timed-out"
 )
 

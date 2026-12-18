@@ -18,9 +18,11 @@ package deletion
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/go-logr/zapr"
 	"go.uber.org/zap"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -30,11 +32,13 @@ import (
 	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/stolostron/siteconfig/api/v1alpha1"
 	ci "github.com/stolostron/siteconfig/internal/controller/clusterinstance"
 	"github.com/stolostron/siteconfig/internal/controller/conditions"
 	cierrors "github.com/stolostron/siteconfig/internal/controller/errors"
+	"github.com/stolostron/siteconfig/internal/controller/restoration"
 )
 
 const DefaultDeletionTimeout = 30 * time.Minute
@@ -146,7 +150,11 @@ func (d *DeletionHandler) DeleteObjects(
 					manifest.UpdateStatus(v1alpha1.ManifestDeletionTimedOut, err.Error())
 					return
 				}
-				manifest.UpdateStatus(v1alpha1.ManifestDeletionFailure, err.Error())
+				status := v1alpha1.ManifestDeletionFailure
+				if cierrors.IsRestorationError(err) {
+					status = v1alpha1.ManifestRestorationFailure
+				}
+				manifest.UpdateStatus(status, err.Error())
 				continue
 			}
 
@@ -191,6 +199,49 @@ func (d *DeletionHandler) DeleteObject(
 	}
 
 	ownerRefLabel := ci.GenerateOwnedByLabelValue(clusterInstance.Namespace, clusterInstance.Name)
+	// Restoration replaces deletion only for resources SiteConfig adopted.
+	// Immutable ConfigMaps and Secrets always fall through to the ownership
+	// check and deletion below, even if they carry recovery annotations.
+	switch {
+	case ci.IsImmutableConfigMap(obj):
+		log.Sugar().Warnf("Skipping restoration for immutable ConfigMap (%s); cleanup will delete it", resourceId)
+	case ci.IsSecret(obj):
+		if restoration.HasRecord(obj) {
+			// SiteConfig never adopts Secrets, so it did not write these annotations.
+			log.Sugar().Warnf("Ignoring recovery annotations on Secret (%s); cleanup will delete it", resourceId)
+		}
+	case restoration.HasRecord(obj):
+		if !obj.GetDeletionTimestamp().IsZero() {
+			// Another actor is already deleting the adopted resource, so there is
+			// nothing left to hand back. Wait for it like any other terminating
+			// object so later sync waves do not start while its finalizers run.
+			// A resource another ClusterInstance has since claimed is not ours to
+			// wait for; report it as not owned so cleanup drops the stale reference.
+			if owner := ci.GetOwner(obj); owner != "" && owner != ownerRefLabel {
+				return false, fmt.Errorf("ownership verification failed for object %s: %w",
+					resourceId, ci.VerifyOwnership(obj, ownerRefLabel))
+			}
+			if timeoutExceeded(obj.GetDeletionTimestamp().Time, deletionTimeout) {
+				err := cierrors.NewDeletionTimeoutError(resourceId)
+				return false, fmt.Errorf("deletion timeout exceeded for object (%s): %w", resourceId, err)
+			}
+			log.Sugar().Debugf("Waiting for adopted object (%s) to be deleted by another actor", resourceId)
+			return false, nil
+		}
+		ctx = ctrllog.IntoContext(ctx, zapr.NewLogger(log))
+		if ci.GetOwner(obj) == "" {
+			// Removing the ownership label hands the resource back with its
+			// current values; only SiteConfig's recovery metadata is released.
+			if err := restoration.ReleaseUnowned(ctx, d.Client, clusterInstance, obj); err != nil {
+				return false, fmt.Errorf("release unowned object (%s): %w", resourceId, err)
+			}
+			return true, nil
+		}
+		if err := restoration.Restore(ctx, d.Client, clusterInstance, obj); err != nil {
+			return false, fmt.Errorf("restore object (%s): %w", resourceId, err)
+		}
+		return true, nil
+	}
 	if err := ci.VerifyOwnership(obj, ownerRefLabel); err != nil {
 		log.Sugar().Warnf("Ownership verification failed for object (%s): %v", resourceId, err.Error())
 		return false, fmt.Errorf("ownership verification failed for object %s: %w", resourceId, err)
@@ -235,12 +286,21 @@ func objectsForClusterInstance(clusterInstance *v1alpha1.ClusterInstance) []ci.R
 
 func isObjectDeleted(ctx context.Context, c client.Client, obj client.Object) (bool, error) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-		if apierrors.IsNotFound(err) {
+		if objectNotFound(err, obj.GetName()) {
 			return true, nil
 		}
 		return false, fmt.Errorf("failed to retrieve object: %w", err)
 	}
 	return false, nil
+}
+
+// objectNotFound distinguishes an absent object from an absent API endpoint.
+// A generic 404 for an unserved API version must not let cleanup forget a
+// resource that may still exist through another served version.
+func objectNotFound(err error, name string) bool {
+	var status apierrors.APIStatus
+	return apierrors.IsNotFound(err) && !apierrors.IsUnexpectedServerError(err) && errors.As(err, &status) &&
+		status.Status().Details != nil && status.Status().Details.Name == name
 }
 
 func initiateObjectDeletion(ctx context.Context, c client.Client, obj client.Object) error {

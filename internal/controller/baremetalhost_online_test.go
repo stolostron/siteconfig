@@ -154,7 +154,7 @@ var _ = Describe("BareMetalHost apply safety", func() {
 			original := desired.DeepCopy()
 			prepared, err := prepareBareMetalHostApply(cluster, *desired)
 			Expect(err).ToNot(HaveOccurred(), "valid or absent annotations must permit power initialization")
-			Expect(prepared.GetAnnotations()).To(HaveKeyWithValue(bmhOnlineInitializedAnnotation, string(cluster.UID)),
+			Expect(prepared.GetAnnotations()).To(HaveKeyWithValue(ci.BareMetalHostOnlineInitializedAnnotation, string(cluster.UID)),
 				"initialization must record its lifecycle alongside the template annotations")
 			Expect(prepared.GetAnnotations()).To(HaveLen(len(expected)+1),
 				"initialization must retain every template annotation and add only its marker")
@@ -185,7 +185,7 @@ var _ = Describe("BareMetalHost apply safety", func() {
 	}
 	DescribeTable("recognizes the installation that initialized power",
 		func(tc lifecycleCase, expected bool) {
-			current.SetAnnotations(map[string]string{bmhOnlineInitializedAnnotation: tc.previousLifecycle})
+			current.SetAnnotations(map[string]string{ci.BareMetalHostOnlineInitializedAnnotation: tc.previousLifecycle})
 			if tc.unallocated {
 				current.SetLabels(nil)
 			}
@@ -206,7 +206,7 @@ var _ = Describe("BareMetalHost apply safety", func() {
 			}
 			lifecycle := bareMetalHostOnlineLifecycle(cluster, tc.previousLifecycle)
 			prepared := desired.DeepCopy()
-			prepared.SetAnnotations(map[string]string{bmhOnlineInitializedAnnotation: lifecycle})
+			prepared.SetAnnotations(map[string]string{ci.BareMetalHostOnlineInitializedAnnotation: lifecycle})
 			Expect(bareMetalHostOnlineInitialized(current, prepared, cluster)).To(Equal(expected),
 				"only a confirmed new installation or association may reset the current power state")
 			if tc.expectedLifecycle != "" {
@@ -399,7 +399,7 @@ var _ = Describe("BareMetalHost apply safety", func() {
 					}
 					Expect(object.GetAnnotations()).To(HaveKeyWithValue("example.com/note", "updated"),
 						"metadata changes must still apply")
-					Expect(object.GetAnnotations()).To(HaveKeyWithValue(bmhOnlineInitializedAnnotation, "cluster-uid"),
+					Expect(object.GetAnnotations()).To(HaveKeyWithValue(ci.BareMetalHostOnlineInitializedAnnotation, "cluster-uid"),
 						"legacy hosts must record adoption")
 					return nil
 				},

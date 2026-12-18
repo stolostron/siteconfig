@@ -2802,7 +2802,7 @@ var _ = Describe("executeRenderedManifests", func() {
 
 		testClient := createSSAMockClient(clusterInstance)
 		manifestsRendered, result, err := r.executeRenderedManifests(
-			ctx, testClient, testLogger, clusterInstance, objects, expManifest.Status, false,
+			ctx, testClient, testLogger, clusterInstance, objects, expManifest.Status, r.commitRenderedObject,
 		)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(result).To(BeTrue())
@@ -2833,7 +2833,7 @@ var _ = Describe("executeRenderedManifests", func() {
 			Times(1)
 
 		manifestsRendered, result, err := r.executeRenderedManifests(
-			ctx, mockClient, testLogger, clusterInstance, objects, v1alpha1.ManifestRenderedSuccess, false,
+			ctx, mockClient, testLogger, clusterInstance, objects, v1alpha1.ManifestRenderedSuccess, r.commitRenderedObject,
 		)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring(testError))
@@ -2856,13 +2856,18 @@ var _ = Describe("executeRenderedManifests", func() {
 		defer ctrl.Finish()
 
 		testClient := mocks.NewGeneratedMockClient(ctrl)
+		testClient.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+				obj.SetLabels(map[string]string{ci.OwnedByLabel: ci.GenerateOwnedByLabelValue(clusterNamespace, clusterName)})
+				return nil
+			})
 		testClient.EXPECT().
 			Patch(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 			Return(nil).
 			Times(1)
 
 		manifestsRendered, result, err := r.executeRenderedManifests(
-			ctx, testClient, testLogger, clusterInstance, objects, expManifest.Status, false,
+			ctx, testClient, testLogger, clusterInstance, objects, expManifest.Status, r.commitRenderedObject,
 		)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(result).To(BeTrue())
@@ -2881,13 +2886,14 @@ var _ = Describe("executeRenderedManifests", func() {
 		defer ctrl.Finish()
 
 		testClient := mocks.NewGeneratedMockClient(ctrl)
+		testClient.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		testClient.EXPECT().
 			Patch(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 			Return(fmt.Errorf("%s", testError)).
 			Times(1)
 
 		manifestsRendered, result, err := r.executeRenderedManifests(
-			ctx, testClient, testLogger, clusterInstance, objects, expManifest.Status, false,
+			ctx, testClient, testLogger, clusterInstance, objects, expManifest.Status, r.commitRenderedObject,
 		)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring(testError))
