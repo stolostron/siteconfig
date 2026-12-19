@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "name": "siteconfig-markdownlint",
+  "description": "Pinned markdownlint-cli2 for hack/markdownlint.sh",
+  "dependencies": {
+    "markdownlint-cli2": "0.17.2"
+  }
+}

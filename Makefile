@@ -142,8 +142,13 @@ bashate: ## Run bashate.
 	@echo "Running bashate"
 	hack/bashate.sh
 
+.PHONY: markdownlint
+markdownlint: ## Run markdownlint on enhancement docs.
+	@echo "Running markdownlint"
+	hack/markdownlint.sh
+
 .PHONY: enhancement-lint
-enhancement-lint: ## Validate enhancement proposal structure.
+enhancement-lint: markdownlint ## Validate enhancement proposal structure.
 	@echo "Running enhancement lint"
 	hack/enhancement-lint.sh
 
