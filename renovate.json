@@ -26,6 +26,7 @@
             "description": "Group patch, minor, and digest updates for Go dependencies",
             "matchManagers": ["gomod"],
             "matchUpdateTypes": ["patch", "minor", "digest"],
+            "matchPackageNames": ["!github.com/metal3-io/baremetal-operator/apis"],
             "groupName": "go dependencies",
             "addLabels": ["dependencies", "go-mod", "lgtm", "approved"],
             "automerge": false
