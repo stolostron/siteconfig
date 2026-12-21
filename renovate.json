@@ -23,11 +23,10 @@
             "constraintsFiltering": "strict"
         },
         {
-            "description": "Group patch and minor updates for Go dependencies",
+            "description": "Group patch, minor, and digest updates for Go dependencies",
             "matchManagers": ["gomod"],
-            "matchUpdateTypes": ["patch", "minor"],
+            "matchUpdateTypes": ["patch", "minor", "digest"],
             "groupName": "go dependencies",
-            "groupSlug": "go-dependencies",
             "addLabels": ["dependencies", "go-mod", "lgtm", "approved"],
             "automerge": false
         },
@@ -39,9 +38,15 @@
             "automerge": false
         },
         {
-            "description": "Group Kubernetes patch dependencies",
+            "description": "Separate minor from patch for Kubernetes dependencies",
             "matchManagers": ["gomod"],
-            "matchUpdateTypes": ["patch"],
+            "matchPackageNames": ["/^k8s\\.io//", "/^sigs\\.k8s\\.io//"],
+            "separateMinorPatch": true
+        },
+        {
+            "description": "Group Kubernetes patch and digest updates",
+            "matchManagers": ["gomod"],
+            "matchUpdateTypes": ["patch", "digest"],
             "groupName": "kubernetes dependencies",
             "addLabels": ["dependencies", "kubernetes", "lgtm", "approved"],
             "automerge": false,
