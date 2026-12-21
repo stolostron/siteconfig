@@ -29,7 +29,7 @@ require (
 	github.com/metal3-io/baremetal-operator/apis v0.14.0-rc.0.0.20261105180712-76ec85ff6a62
 	github.com/openshift/controller-runtime-common v0.0.0-20260813135806-e1187ec555fc
 	github.com/stretchr/testify v1.12.1
-	github.com/wI2L/jsondiff v0.7.1
+	github.com/wI2L/jsondiff v0.7.2
 	go.uber.org/mock v0.6.0
 	go.uber.org/zap v1.28.0
 	golang.org/x/exp v0.0.0-20251219203646-944ab1f22d93
