@@ -1,0 +1,565 @@
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: InfraEnv
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node1.example.com
+  namespace: example-ai-standard
+spec:
+  additionalNTPSources:
+  - 1111:2222:3333:4444::2
+  clusterRef:
+    name: example-ai-standard
+    namespace: example-ai-standard
+  cpuArchitecture: x86_64
+  ignitionConfigOverride: ""
+  ipxeScriptType: DiscoveryImageAlways
+  networkDiscoveryDelaySeconds: 60
+  nmStateConfigLabelSelector:
+    matchLabels:
+      nmstate-label: example-node1.example.com
+  pullSecretRef:
+    name: assisted-deployment-pull-secret
+  sshAuthorizedKey: ssh-rsa AAAA...
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: InfraEnv
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node2.example.com
+  namespace: example-ai-standard
+spec:
+  additionalNTPSources:
+  - 1111:2222:3333:4444::2
+  clusterRef:
+    name: example-ai-standard
+    namespace: example-ai-standard
+  cpuArchitecture: x86_64
+  ignitionConfigOverride: ""
+  ipxeScriptType: DiscoveryImageAlways
+  networkDiscoveryDelaySeconds: 60
+  nmStateConfigLabelSelector:
+    matchLabels:
+      nmstate-label: example-node2.example.com
+  pullSecretRef:
+    name: assisted-deployment-pull-secret
+  sshAuthorizedKey: ssh-rsa AAAA...
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: InfraEnv
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node3.example.com
+  namespace: example-ai-standard
+spec:
+  additionalNTPSources:
+  - 1111:2222:3333:4444::2
+  clusterRef:
+    name: example-ai-standard
+    namespace: example-ai-standard
+  cpuArchitecture: x86_64
+  ignitionConfigOverride: ""
+  ipxeScriptType: DiscoveryImageAlways
+  networkDiscoveryDelaySeconds: 60
+  nmStateConfigLabelSelector:
+    matchLabels:
+      nmstate-label: example-node3.example.com
+  pullSecretRef:
+    name: assisted-deployment-pull-secret
+  sshAuthorizedKey: ssh-rsa AAAA...
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: InfraEnv
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node4.example.com
+  namespace: example-ai-standard
+spec:
+  additionalNTPSources:
+  - 1111:2222:3333:4444::2
+  clusterRef:
+    name: example-ai-standard
+    namespace: example-ai-standard
+  cpuArchitecture: x86_64
+  ignitionConfigOverride: ""
+  ipxeScriptType: DiscoveryImageAlways
+  networkDiscoveryDelaySeconds: 60
+  nmStateConfigLabelSelector:
+    matchLabels:
+      nmstate-label: example-node4.example.com
+  pullSecretRef:
+    name: assisted-deployment-pull-secret
+  sshAuthorizedKey: ssh-rsa AAAA...
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: InfraEnv
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node5.example.com
+  namespace: example-ai-standard
+spec:
+  additionalNTPSources:
+  - 1111:2222:3333:4444::2
+  clusterRef:
+    name: example-ai-standard
+    namespace: example-ai-standard
+  cpuArchitecture: x86_64
+  ignitionConfigOverride: ""
+  ipxeScriptType: DiscoveryImageAlways
+  networkDiscoveryDelaySeconds: 60
+  nmStateConfigLabelSelector:
+    matchLabels:
+      nmstate-label: example-node5.example.com
+  pullSecretRef:
+    name: assisted-deployment-pull-secret
+  sshAuthorizedKey: ssh-rsa AAAA...
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: NMStateConfig
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    nmstate-label: example-node1.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node1.example.com
+  namespace: example-ai-standard
+spec:
+  config:
+    dns-resolver:
+      config:
+        search:
+        - example.com
+        server:
+        - 1111:2222:3333:4444::2
+    interfaces:
+    - ipv4:
+        enabled: false
+      ipv6:
+        address:
+        - ip: 1111:2222:3333:4444::aaaa:1
+          prefix-length: 64
+        enabled: true
+      name: eno1
+      state: up
+      type: ethernet
+    routes:
+      config:
+      - destination: ::/0
+        next-hop-address: 1111:2222:3333:4444::1
+        next-hop-interface: eno1
+        table-id: 254
+  interfaces:
+  - macAddress: AA:BB:CC:DD:EE:11
+    name: eno1
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: NMStateConfig
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    nmstate-label: example-node2.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node2.example.com
+  namespace: example-ai-standard
+spec:
+  config:
+    dns-resolver:
+      config:
+        search:
+        - example.com
+        server:
+        - 1111:2222:3333:4444::2
+    interfaces:
+    - ipv4:
+        enabled: false
+      ipv6:
+        address:
+        - ip: 1111:2222:3333:4444::aaaa:2
+          prefix-length: 64
+        enabled: true
+      name: eno1
+      state: up
+      type: ethernet
+    routes:
+      config:
+      - destination: ::/0
+        next-hop-address: 1111:2222:3333:4444::1
+        next-hop-interface: eno1
+        table-id: 254
+  interfaces:
+  - macAddress: AA:BB:CC:DD:EE:22
+    name: eno1
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: NMStateConfig
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    nmstate-label: example-node3.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node3.example.com
+  namespace: example-ai-standard
+spec:
+  config:
+    dns-resolver:
+      config:
+        search:
+        - example.com
+        server:
+        - 1111:2222:3333:4444::2
+    interfaces:
+    - ipv4:
+        enabled: false
+      ipv6:
+        address:
+        - ip: 1111:2222:3333:4444::aaaa:3
+          prefix-length: 64
+        enabled: true
+      name: eno1
+      state: up
+      type: ethernet
+    routes:
+      config:
+      - destination: ::/0
+        next-hop-address: 1111:2222:3333:4444::1
+        next-hop-interface: eno1
+        table-id: 254
+  interfaces:
+  - macAddress: AA:BB:CC:DD:EE:33
+    name: eno1
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: NMStateConfig
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    nmstate-label: example-node4.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node4.example.com
+  namespace: example-ai-standard
+spec:
+  config:
+    dns-resolver:
+      config:
+        search:
+        - example.com
+        server:
+        - 1111:2222:3333:4444::2
+    interfaces:
+    - ipv4:
+        enabled: false
+      ipv6:
+        address:
+        - ip: 1111:2222:3333:4444::aaaa:4
+          prefix-length: 64
+        enabled: true
+      name: eno1
+      state: up
+      type: ethernet
+    routes:
+      config:
+      - destination: ::/0
+        next-hop-address: 1111:2222:3333:4444::1
+        next-hop-interface: eno1
+        table-id: 254
+  interfaces:
+  - macAddress: AA:BB:CC:DD:EE:44
+    name: eno1
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: NMStateConfig
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    nmstate-label: example-node5.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node5.example.com
+  namespace: example-ai-standard
+spec:
+  config:
+    dns-resolver:
+      config:
+        search:
+        - example.com
+        server:
+        - 1111:2222:3333:4444::2
+    interfaces:
+    - ipv4:
+        enabled: false
+      ipv6:
+        address:
+        - ip: 1111:2222:3333:4444::aaaa:5
+          prefix-length: 64
+        enabled: true
+      name: eno1
+      state: up
+      type: ethernet
+    routes:
+      config:
+      - destination: ::/0
+        next-hop-address: 1111:2222:3333:4444::1
+        next-hop-interface: eno1
+        table-id: 254
+  interfaces:
+  - macAddress: AA:BB:CC:DD:EE:55
+    name: eno1
+---
+apiVersion: agent.open-cluster-management.io/v1
+kind: KlusterletAddonConfig
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "2"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-ai-standard
+  namespace: example-ai-standard
+spec:
+  applicationManager:
+    enabled: false
+  certPolicyController:
+    enabled: false
+  clusterName: example-ai-standard
+  clusterNamespace: example-ai-standard
+  iamPolicyController:
+    enabled: false
+  policyController:
+    enabled: true
+  searchCollector:
+    enabled: false
+---
+apiVersion: cluster.open-cluster-management.io/v1
+kind: ManagedCluster
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "2"
+  labels:
+    cloud: auto-detect
+    common: "true"
+    du-profile: latest
+    group-du-standard: ""
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+    sites: example-multinode
+    vendor: auto-detect
+  name: example-ai-standard
+spec:
+  hubAcceptsClient: true
+  leaseDurationSeconds: 60
+---
+apiVersion: extensions.hive.openshift.io/v1beta1
+kind: AgentClusterInstall
+metadata:
+  annotations:
+    agent-install.openshift.io/install-config-overrides: '{"networking":{"networkType":"OVNKubernetes"}}'
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-ai-standard
+  namespace: example-ai-standard
+spec:
+  apiVIPs:
+  - 1111:2222:3333:4444::1:1
+  clusterDeploymentRef:
+    name: example-ai-standard
+  holdInstallation: false
+  imageSetRef:
+    name: openshift-4.16
+  ingressVIPs:
+  - 1111:2222:3333:4444::1:2
+  manifestsConfigMapRefs:
+  - name: sno-extra-manifest-configmap
+  networking:
+    clusterNetwork:
+    - cidr: 1001:1::/48
+      hostPrefix: 64
+    serviceNetwork:
+    - 1001:2::/112
+  provisionRequirements:
+    arbiterAgents: 0
+    controlPlaneAgents: 3
+    workerAgents: 2
+  sshPublicKey: ssh-rsa AAAA...
+---
+apiVersion: hive.openshift.io/v1
+kind: ClusterDeployment
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-ai-standard
+  namespace: example-ai-standard
+spec:
+  baseDomain: example.com
+  clusterInstallRef:
+    group: extensions.hive.openshift.io
+    kind: AgentClusterInstall
+    name: example-ai-standard
+    version: v1beta1
+  clusterName: example-ai-standard
+  platform:
+    agentBareMetal:
+      agentSelector:
+        matchLabels:
+          cluster-name: example-ai-standard
+  pullSecretRef:
+    name: assisted-deployment-pull-secret
+---
+apiVersion: metal3.io/v1alpha1
+kind: BareMetalHost
+metadata:
+  annotations:
+    bmac.agent-install.openshift.io/hostname: example-node1.example.com
+    bmac.agent-install.openshift.io/role: master
+    inspect.metal3.io: ""
+    siteconfig.open-cluster-management.io/online-initialized: <clusterinstance-uid>
+    siteconfig.open-cluster-management.io/sync-wave: "3"
+  labels:
+    cluster.open-cluster-management.io/backup: cluster-activation
+    infraenvs.agent-install.openshift.io: example-node1.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node1.example.com
+  namespace: example-ai-standard
+spec:
+  architecture: x86_64
+  automatedCleaningMode: disabled
+  bmc:
+    address: idrac-virtualmedia+https://[1111:2222:3333:4444::bbbb:1]/redfish/v1/Systems/System.Embedded.1
+    credentialsName: example-node1-bmh-secret
+    disableCertificateVerification: true
+  bootMACAddress: AA:BB:CC:DD:EE:11
+  bootMode: UEFISecureBoot
+  online: true
+  rootDeviceHints:
+    deviceName: /dev/disk/by-path/pci-0000:01:00.0-scsi-0:2:0:0
+---
+apiVersion: metal3.io/v1alpha1
+kind: BareMetalHost
+metadata:
+  annotations:
+    bmac.agent-install.openshift.io/hostname: example-node2.example.com
+    bmac.agent-install.openshift.io/role: master
+    inspect.metal3.io: ""
+    siteconfig.open-cluster-management.io/online-initialized: <clusterinstance-uid>
+    siteconfig.open-cluster-management.io/sync-wave: "3"
+  labels:
+    cluster.open-cluster-management.io/backup: cluster-activation
+    infraenvs.agent-install.openshift.io: example-node2.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node2.example.com
+  namespace: example-ai-standard
+spec:
+  architecture: x86_64
+  automatedCleaningMode: disabled
+  bmc:
+    address: idrac-virtualmedia+https://[1111:2222:3333:4444::bbbb:2]/redfish/v1/Systems/System.Embedded.1
+    credentialsName: example-node2-bmh-secret
+    disableCertificateVerification: true
+  bootMACAddress: AA:BB:CC:DD:EE:22
+  bootMode: UEFISecureBoot
+  online: true
+  rootDeviceHints:
+    deviceName: /dev/disk/by-path/pci-0000:01:00.0-scsi-0:2:0:0
+---
+apiVersion: metal3.io/v1alpha1
+kind: BareMetalHost
+metadata:
+  annotations:
+    bmac.agent-install.openshift.io/hostname: example-node3.example.com
+    bmac.agent-install.openshift.io/role: master
+    inspect.metal3.io: ""
+    siteconfig.open-cluster-management.io/online-initialized: <clusterinstance-uid>
+    siteconfig.open-cluster-management.io/sync-wave: "3"
+  labels:
+    cluster.open-cluster-management.io/backup: cluster-activation
+    infraenvs.agent-install.openshift.io: example-node3.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node3.example.com
+  namespace: example-ai-standard
+spec:
+  architecture: x86_64
+  automatedCleaningMode: disabled
+  bmc:
+    address: idrac-virtualmedia+https://[1111:2222:3333:4444::bbbb:3]/redfish/v1/Systems/System.Embedded.1
+    credentialsName: example-node3-bmh-secret
+    disableCertificateVerification: true
+  bootMACAddress: AA:BB:CC:DD:EE:33
+  bootMode: UEFISecureBoot
+  online: true
+  rootDeviceHints:
+    deviceName: /dev/disk/by-path/pci-0000:01:00.0-scsi-0:2:0:0
+---
+apiVersion: metal3.io/v1alpha1
+kind: BareMetalHost
+metadata:
+  annotations:
+    bmac.agent-install.openshift.io/hostname: example-node4.example.com
+    bmac.agent-install.openshift.io/role: worker
+    inspect.metal3.io: ""
+    siteconfig.open-cluster-management.io/online-initialized: <clusterinstance-uid>
+    siteconfig.open-cluster-management.io/sync-wave: "3"
+  labels:
+    cluster.open-cluster-management.io/backup: cluster-activation
+    infraenvs.agent-install.openshift.io: example-node4.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node4.example.com
+  namespace: example-ai-standard
+spec:
+  architecture: x86_64
+  automatedCleaningMode: disabled
+  bmc:
+    address: idrac-virtualmedia+https://[1111:2222:3333:4444::bbbb:4]/redfish/v1/Systems/System.Embedded.1
+    credentialsName: example-node4-bmh-secret
+    disableCertificateVerification: true
+  bootMACAddress: AA:BB:CC:DD:EE:44
+  bootMode: UEFISecureBoot
+  online: true
+  rootDeviceHints:
+    deviceName: /dev/disk/by-path/pci-0000:01:00.0-scsi-0:2:0:0
+---
+apiVersion: metal3.io/v1alpha1
+kind: BareMetalHost
+metadata:
+  annotations:
+    bmac.agent-install.openshift.io/hostname: example-node5.example.com
+    bmac.agent-install.openshift.io/role: worker
+    inspect.metal3.io: ""
+    siteconfig.open-cluster-management.io/online-initialized: <clusterinstance-uid>
+    siteconfig.open-cluster-management.io/sync-wave: "3"
+  labels:
+    cluster.open-cluster-management.io/backup: cluster-activation
+    infraenvs.agent-install.openshift.io: example-node5.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-ai-standard_example-ai-standard
+  name: example-node5.example.com
+  namespace: example-ai-standard
+spec:
+  architecture: x86_64
+  automatedCleaningMode: disabled
+  bmc:
+    address: idrac-virtualmedia+https://[1111:2222:3333:4444::bbbb:5]/redfish/v1/Systems/System.Embedded.1
+    credentialsName: example-node5-bmh-secret
+    disableCertificateVerification: true
+  bootMACAddress: AA:BB:CC:DD:EE:55
+  bootMode: UEFISecureBoot
+  online: true
+  rootDeviceHints:
+    deviceName: /dev/disk/by-path/pci-0000:01:00.0-scsi-0:2:0:0

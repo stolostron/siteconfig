@@ -30,7 +30,7 @@ metadata:
             "clusterType": "HighlyAvailable",
             "extraLabels": {
               "ManagedCluster": {
-                "common": true,
+                "common": "true",
                 "du-profile": "latest",
                 "group-du-3node": "",
                 "sites": "example-multinode"
@@ -55,8 +55,8 @@ metadata:
                 "bootMode": "UEFISecureBoot",
                 "hostName": "example-node1.example.com",
                 "nodeLabels": {
-                  "custom-label/parameter1": true,
-                  "node-role.kubernetes.io/master-du": null
+                  "custom-label/parameter1": "true",
+                  "node-role.kubernetes.io/master-du": ""
                 },
                 "nodeNetwork": {
                   "config": {
@@ -295,7 +295,7 @@ metadata:
             "cpuPartitioningMode": "AllNodes",
             "extraLabels": {
               "ManagedCluster": {
-                "common": true,
+                "common": "true",
                 "du-profile": "latest",
                 "group-du-sno": "",
                 "sites": "example-sno"
@@ -427,7 +427,7 @@ metadata:
             "clusterType": "HighlyAvailable",
             "extraLabels": {
               "ManagedCluster": {
-                "common": true,
+                "common": "true",
                 "du-profile": "latest",
                 "group-du-standard": "",
                 "sites": "example-multinode"
@@ -828,7 +828,7 @@ metadata:
             "cpuPartitioningMode": "AllNodes",
             "extraLabels": {
               "ManagedCluster": {
-                "common": true,
+                "common": "true",
                 "du-profile": "latest",
                 "group-du-sno": "",
                 "sites": "example-sno"

@@ -1,0 +1,81 @@
+# config/samples has no hosted-cluster example, so the render test uses this one.
+---
+apiVersion: siteconfig.open-cluster-management.io/v1alpha1
+kind: ClusterInstance
+metadata:
+  name: "example-hcp"
+  namespace: "example-hcp"
+spec:
+  baseDomain: "example.com"
+  pullSecretRef:
+    name: "hosted-cluster-pull-secret"
+  clusterImageSetNameRef: "openshift-4.16"
+  sshPublicKey: "ssh-rsa AAAA..."
+  clusterName: "example-hcp"
+  clusterType: "HostedControlPlane"
+  networkType: "OVNKubernetes"
+  extraLabels:
+    ManagedCluster:
+      sites: "example-hcp"
+  clusterNetwork:
+    - cidr: 10.132.0.0/14
+      hostPrefix: 23
+  machineNetwork:
+    - cidr: 192.0.2.0/24
+  serviceNetwork:
+    - cidr: 172.31.0.0/16
+  additionalNTPSources:
+    - 192.0.2.2
+  hostNetworkAttachmentTemplates:
+    - name: storage-trunk
+      spec:
+        mode: trunk
+        nativeVLAN: 100
+        allowedVLANs: ["101", "102"]
+        mtu: 9000
+  templateRefs:
+    - name: hcp-cluster-templates-v1
+      namespace: siteconfig-operator
+  nodes:
+    - hostName: "example-worker1.example.com"
+      role: "worker"
+      bmcAddress: "redfish-virtualmedia+https://192.0.2.10/redfish/v1/Systems/1"
+      bmcCredentialsName:
+        name: "example-worker1-bmh-secret"
+      bootMACAddress: "AA:BB:CC:DD:EE:21"
+      bootMode: "UEFI"
+      rootDeviceHints:
+        deviceName: "/dev/disk/by-path/pci-0000:01:00.0-scsi-0:2:0:0"
+      nodeLabels:
+        node-role.kubernetes.io/worker-du: ""
+      networkInterfaces:
+        - name: eno2
+          hostNetworkAttachment:
+            name: storage-trunk
+      nodeNetwork:
+        interfaces:
+          - name: eno1
+            macAddress: "AA:BB:CC:DD:EE:21"
+        config:
+          interfaces:
+            - name: eno1
+              type: ethernet
+              state: up
+              ipv4:
+                enabled: true
+                address:
+                  - ip: 192.0.2.21
+                    prefix-length: 24
+          dns-resolver:
+            config:
+              server:
+                - 192.0.2.2
+          routes:
+            config:
+              - destination: 0.0.0.0/0
+                next-hop-interface: eno1
+                next-hop-address: 192.0.2.1
+                table-id: 254
+      templateRefs:
+        - name: hcp-node-templates-v1
+          namespace: siteconfig-operator
