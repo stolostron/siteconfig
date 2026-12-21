@@ -101,7 +101,8 @@
         "enabled": true,
         "groupName": "security fixes",
         "groupSlug": "security-fixes",
-        "addLabels": ["security", "approved"]
+        "addLabels": ["security", "approved"],
+        "minimumReleaseAge": "3 days"
     },
     "osvVulnerabilityAlerts": true,
     "schedule": [
