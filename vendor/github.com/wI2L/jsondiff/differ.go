@@ -9,15 +9,14 @@ import (
 // A Differ generates JSON Patch (RFC 6902).
 // The zero value is an empty generator ready to use.
 type Differ struct {
-	hashmap          map[uint64]jsonNode
-	opts             options
-	patch            Patch
-	snapshotPatchLen int
-	targetBytes      []byte
-	ptr              pointer
-	hasher           hasher
-	isCompact        bool
-	compactInPlace   bool
+	hashmap        map[uint64]jsonNode
+	opts           options
+	patch          Patch
+	targetBytes    []byte
+	ptr            pointer
+	hasher         hasher
+	isCompact      bool
+	compactInPlace bool
 }
 
 type (
@@ -72,7 +71,7 @@ func (d *Differ) Patch() Patch {
 
 // Compare computes the differences between src and tgt
 // as a series of JSON Patch operations.
-func (d *Differ) Compare(src, tgt interface{}) {
+func (d *Differ) Compare(src, tgt any) {
 	if d.opts.factorize {
 		d.prepare(d.ptr, src, tgt)
 		d.ptr.reset()
@@ -104,7 +103,7 @@ func (d *Differ) findIgnored(ptr pointer) bool {
 	return found
 }
 
-func (d *Differ) diff(ptr pointer, src, tgt interface{}, doc string) {
+func (d *Differ) diff(ptr pointer, src, tgt any, doc string) {
 	if d.isIgnored(ptr) {
 		return
 	}
@@ -131,14 +130,14 @@ func (d *Differ) diff(ptr pointer, src, tgt interface{}, doc string) {
 	// Values are comparable, but are not
 	// equivalent.
 	switch val := src.(type) {
-	case []interface{}:
+	case []any:
 		if d.opts.lcs {
-			d.compareArraysLCS(ptr, val, tgt.([]interface{}), doc)
+			d.compareArraysLCS(ptr, val, tgt.([]any), doc)
 		} else {
-			d.compareArrays(ptr, val, tgt.([]interface{}), doc)
+			d.compareArrays(ptr, val, tgt.([]any), doc)
 		}
-	case map[string]interface{}:
-		d.compareObjects(ptr, val, tgt.(map[string]interface{}), doc)
+	case map[string]any:
+		d.compareObjects(ptr, val, tgt.(map[string]any), doc)
 	default:
 		// Generate a replace operation for
 		// scalar types.
@@ -153,7 +152,7 @@ func (d *Differ) diff(ptr pointer, src, tgt interface{}, doc string) {
 	}
 }
 
-func (d *Differ) prepare(ptr pointer, src, tgt interface{}) {
+func (d *Differ) prepare(ptr pointer, src, tgt any) {
 	// When both values are deeply equals, save
 	// the location indexed by the value hash.
 	if !areComparable(src, tgt) {
@@ -172,18 +171,18 @@ func (d *Differ) prepare(ptr pointer, src, tgt interface{}) {
 	// At this point, the source and target values
 	// are non-nil and have comparable types.
 	switch vsrc := src.(type) {
-	case []interface{}:
+	case []any:
 		oarr := vsrc
-		narr := tgt.([]interface{})
+		narr := tgt.([]any)
 
 		for i := 0; i < min(len(oarr), len(narr)); i++ {
 			p := ptr.clone()
 			p.appendIndex(i)
 			d.prepare(p, oarr[i], narr[i])
 		}
-	case map[string]interface{}:
+	case map[string]any:
 		oobj := vsrc
-		nobj := tgt.(map[string]interface{})
+		nobj := tgt.(map[string]any)
 
 		for k, v1 := range oobj {
 			if v2, ok := nobj[k]; ok {
@@ -197,7 +196,11 @@ func (d *Differ) prepare(ptr pointer, src, tgt interface{}) {
 	}
 }
 
-func (d *Differ) rationalize(ptr pointer, src, tgt interface{}, lastOpIdx int, doc string) {
+func (d *Differ) rationalize(ptr pointer, src, tgt any, lastOpIdx int, doc string) {
+	if d.ignoredChange(ptr, src, tgt) {
+		// Replacing an ancestor would also replace ignored values.
+		return
+	}
 	// replaceOp represents a single operation that
 	// replace the source document with the target.
 	replaceOp := Operation{
@@ -226,9 +229,31 @@ func (d *Differ) rationalize(ptr pointer, src, tgt interface{}, lastOpIdx int, d
 	}
 }
 
+// ignoredChange reports whether replacing the value at ptr with tgt
+// would alter an ignored path below ptr. Ignored paths that point
+// to equal values in both documents are safe to overwrite.
+func (d *Differ) ignoredChange(ptr pointer, src, tgt any) bool {
+	prefix := ptr.string() + "/"
+	for ignored := range d.opts.ignores {
+		if !strings.HasPrefix(ignored, prefix) {
+			continue
+		}
+		tokens, err := parsePointer(ignored[len(prefix)-1:])
+		if err != nil {
+			return true
+		}
+		s, sok := lookupTokens(tokens, src)
+		t, tok := lookupTokens(tokens, tgt)
+		if sok != tok || !deepEqual(s, t) {
+			return true
+		}
+	}
+	return false
+}
+
 // compareObjects generates the patch operations that
 // represents the differences between two JSON objects.
-func (d *Differ) compareObjects(ptr pointer, src, tgt map[string]interface{}, doc string) {
+func (d *Differ) compareObjects(ptr pointer, src, tgt map[string]any, doc string) {
 	cmpSet := make(map[string]uint8, max(len(src), len(tgt)))
 
 	for k := range src {
@@ -264,7 +289,7 @@ func (d *Differ) compareObjects(ptr pointer, src, tgt map[string]interface{}, do
 			}
 		case inNew:
 			if !d.isIgnored(ptr) {
-				d.add(ptr.copy(), tgt[k], doc, false)
+				d.add(ptr.copy(), tgt[k], doc)
 			}
 		}
 		ptr.rewind()
@@ -273,7 +298,7 @@ func (d *Differ) compareObjects(ptr pointer, src, tgt map[string]interface{}, do
 
 // compareArrays generates the patch operations that
 // represents the differences between two JSON arrays.
-func (d *Differ) compareArrays(ptr pointer, src, tgt []interface{}, doc string) {
+func (d *Differ) compareArrays(ptr pointer, src, tgt []any, doc string) {
 	ptr.snapshot()
 	sl, tl := len(src), len(tgt)
 	ml := min(sl, tl)
@@ -302,7 +327,7 @@ func (d *Differ) compareArrays(ptr pointer, src, tgt []interface{}, doc string) 
 comparisons:
 	// Compare the elements at each index present in
 	// both the source and destination arrays.
-	for i := 0; i < ml; i++ {
+	for i := range ml {
 		ptr.appendIndex(i)
 		if d.opts.rationalize {
 			d.diff(ptr, src[i], tgt[i], findIndex(doc, ptr.base.idx))
@@ -321,14 +346,14 @@ comparisons:
 		for i := ml; i < tl; i++ {
 			ptr.appendIndex(i)
 			if !d.isIgnored(ptr) {
-				d.add(p, tgt[i], doc, false)
+				d.add(p, tgt[i], doc)
 			}
 			ptr.rewind()
 		}
 	}
 }
 
-func (d *Differ) compareArraysLCS(ptr pointer, src, tgt []interface{}, doc string) {
+func (d *Differ) compareArraysLCS(ptr pointer, src, tgt []any, doc string) {
 	if len(src) == len(tgt) {
 		if d.opts.equivalent && d.unorderedDeepEqualSlice(src, tgt) {
 			return
@@ -336,7 +361,6 @@ func (d *Differ) compareArraysLCS(ptr pointer, src, tgt []interface{}, doc strin
 	}
 	ptr.snapshot()
 	pairs := lcs(src, tgt)
-	d.snapshotPatchLen = len(d.patch)
 
 	var ai, bi int // src && tgt arrows
 	var adds, removes int
@@ -350,7 +374,7 @@ func (d *Differ) compareArraysLCS(ptr pointer, src, tgt []interface{}, doc strin
 	// Iterate over all the indexs of the LCS, which
 	// represent the position of items that are present
 	// in both the source and target slices.
-	for p := 0; p < len(pairs); p++ {
+	for p := range pairs {
 		ma, mb := pairs[p][0], pairs[p][1]
 
 		// Proceed with addition/deletion or change events
@@ -386,7 +410,7 @@ func (d *Differ) compareArraysLCS(ptr pointer, src, tgt []interface{}, doc strin
 				// Opposite case of the previous condition.
 				ptr.appendIndex(bi)
 				if !d.isIgnored(ptr) {
-					d.add(ptr.copy(), tgt[bi], doc, true)
+					d.add(ptr.copy(), tgt[bi], doc)
 				}
 				ptr.rewind()
 				bi++
@@ -427,7 +451,7 @@ func (d *Differ) compareArraysLCS(ptr pointer, src, tgt []interface{}, doc strin
 		default: // bi < len(tgt)
 			ptr.appendIndex(bi)
 			if !d.isIgnored(ptr) {
-				d.add(ptr.copy(), tgt[bi], doc, true)
+				d.add(ptr.copy(), tgt[bi], doc)
 			}
 			ptr.rewind()
 			bi++
@@ -436,31 +460,26 @@ func (d *Differ) compareArraysLCS(ptr pointer, src, tgt []interface{}, doc strin
 	}
 }
 
-func (d *Differ) unorderedDeepEqualSlice(src, tgt []interface{}) bool {
+func (d *Differ) unorderedDeepEqualSlice(src, tgt []any) bool {
 	if len(src) != len(tgt) {
 		return false
 	}
-	diff := make(map[uint64]struct{}, len(src))
-	count := 0
-
+	counts := make(map[uint64]int, len(src))
 	for _, v := range src {
 		k := d.hasher.digest(v, d.opts.equivalent)
-		diff[k] = struct{}{}
-		count++
+		counts[k]++
 	}
 	for _, v := range tgt {
 		k := d.hasher.digest(v, d.opts.equivalent)
-		// If the digest hash is not in the comparison set,
-		// return early.
-		if _, ok := diff[k]; !ok {
+		if counts[k] == 0 {
 			return false
 		}
-		count--
+		counts[k]--
 	}
-	return count == 0
+	return true
 }
 
-func (d *Differ) replace(path string, src, tgt interface{}, doc string) {
+func (d *Differ) replace(path string, src, tgt any, doc string) {
 	vl := len(doc)
 
 	if d.opts.invertible {
@@ -469,7 +488,7 @@ func (d *Differ) replace(path string, src, tgt interface{}, doc string) {
 	d.patch = d.patch.append(OperationReplace, emptyPointer, path, src, tgt, vl)
 }
 
-func (d *Differ) add(path string, v interface{}, doc string, lcs bool) {
+func (d *Differ) add(path string, v any, doc string) {
 	if !d.opts.factorize {
 		d.patch = d.patch.append(OperationAdd, emptyPointer, path, nil, v, 0)
 		return
@@ -479,36 +498,40 @@ func (d *Differ) add(path string, v interface{}, doc string, lcs bool) {
 		op := d.patch[idx]
 
 		// https://tools.ietf.org/html/rfc6902#section-4.4f
-		// The "from" location MUST NOT be a proper prefix
-		// of the "path" location; i.e., a location cannot
-		// be moved into one of its children.
-		if !hasProperPathPrefix(op.Path, path) {
+		// The "from" location MUST NOT be a proper prefix of the "path"
+		// location; i.e., a location cannot be moved into one of its
+		// children.
+		//
+		// The move operation takes the place of a remove, so that the "from"
+		// location stays valid. If a remove is preceded by a test, so is the
+		// move. The move is only used when no operation that follows writes
+		// an element into one of the arrays that the destination points to.
+		// Such a write shifts the elements of the array, and would break the
+		// "to" destination path, which was computed as if those operations
+		// had already run.
+		if !hasProperPathPrefix(op.Path, path) && !shiftsPath(d.patch[idx+1:], path) {
 			d.patch = d.patch.remove(idx)
-			if !lcs {
-				d.patch = d.patch.append(OperationMove, op.Path, path, v, v, 0)
-			} else {
-				d.patch = d.patch.insert(d.snapshotPatchLen, OperationMove, op.Path, path, v, v, 0)
-			}
+			d.patch = d.patch.insert(idx, OperationMove, op.Path, path, v, v, 0)
+			return
 		}
-		return
 	}
 	uptr := d.findUnchanged(v)
 
-	if len(uptr) != 0 && !d.opts.invertible {
+	if len(uptr) != 0 && !d.opts.invertible && !shiftsPath(d.patch, uptr) {
 		d.patch = d.patch.append(OperationCopy, uptr, path, nil, v, 0)
-	} else {
-		d.patch = d.patch.append(OperationAdd, emptyPointer, path, nil, v, len(doc))
+		return
 	}
+	d.patch = d.patch.append(OperationAdd, emptyPointer, path, nil, v, len(doc))
 }
 
-func (d *Differ) remove(path string, v interface{}) {
+func (d *Differ) remove(path string, v any) {
 	if d.opts.invertible {
 		d.patch = d.patch.append(OperationTest, emptyPointer, path, nil, v, 0)
 	}
 	d.patch = d.patch.append(OperationRemove, emptyPointer, path, v, nil, 0)
 }
 
-func (d *Differ) findUnchanged(v interface{}) string {
+func (d *Differ) findUnchanged(v any) string {
 	if d.hashmap != nil {
 		k := d.hasher.digest(v, false)
 		node, ok := d.hashmap[k]
@@ -519,7 +542,7 @@ func (d *Differ) findUnchanged(v interface{}) string {
 	return emptyPointer
 }
 
-func (d *Differ) findRemoved(v interface{}) int {
+func (d *Differ) findRemoved(v any) int {
 	for i := 0; i < len(d.patch); i++ {
 		op := d.patch[i]
 		if op.Type == OperationRemove && deepEqual(op.OldValue, v) {
@@ -527,6 +550,14 @@ func (d *Differ) findRemoved(v interface{}) int {
 		}
 	}
 	return -1
+}
+
+func (d *Differ) applyOpts(opts ...Option) {
+	for _, opt := range opts {
+		if opt != nil {
+			opt(d)
+		}
+	}
 }
 
 func hasProperPathPrefix(prefix, path string) bool {
@@ -542,12 +573,75 @@ func hasProperPathPrefix(prefix, path string) bool {
 	return path[len(prefix)] == separator
 }
 
-func (d *Differ) applyOpts(opts ...Option) {
-	for _, opt := range opts {
-		if opt != nil {
-			opt(d)
+// shiftsPath reports whether one of the operations adds or removes an
+// element in one of the arrays that the path addresses. Such an operation
+// shifts the elements of the array, and invalidates the index that the
+// path embeds for it. Testing or replacing a value, and writing inside
+// an element, do not shift an array.
+func shiftsPath(ops []Operation, path string) bool {
+	for _, base := range arrayBasePaths(path) {
+		for _, op := range ops {
+			if op.Type == OperationTest || op.Type == OperationReplace {
+				continue
+			}
+			if targetsArrayElem(op.Path, base) {
+				return true
+			}
+			if op.Type == OperationMove && targetsArrayElem(op.From, base) {
+				return true
+			}
 		}
 	}
+	return false
+}
+
+// arrayBasePaths returns the paths of the arrays that the path indexes
+// into. The path "/a/1/b/-" for example indexes into the arrays "/a"
+// and "/a/1/b".
+func arrayBasePaths(path string) []string {
+	var bases []string
+	for i := 1; i < len(path); i++ {
+		if path[i-1] != '/' {
+			continue
+		}
+		j := i
+		for j < len(path) && path[j] != '/' {
+			j++
+		}
+		if isIndexToken(path[i:j]) {
+			bases = append(bases, path[:i-1])
+		}
+		i = j
+	}
+	return bases
+}
+
+// targetsArrayElem reports whether the path targets an element of the
+// array at base, that is, whether what follows the base in the path is
+// an array index. A path that points inside an element of the array,
+// such as "/a/1/b" for the array "/a", is not matched, because writing
+// inside an element does not shift the elements of the array.
+func targetsArrayElem(path, base string) bool {
+	n := len(base)
+
+	if len(path) <= n || path[:n] != base || path[n] != '/' {
+		return false
+	}
+	return isIndexToken(path[n+1:])
+}
+
+// isIndexToken reports whether the given pointer fragment
+// represents an array index, or the append token.
+func isIndexToken(fragment string) bool {
+	if fragment == "-" {
+		return true
+	}
+	for i := 0; i < len(fragment); i++ {
+		if fragment[i] < '0' || fragment[i] > '9' {
+			return false
+		}
+	}
+	return len(fragment) > 0
 }
 
 func sortStrings(v []string) {
@@ -559,7 +653,7 @@ func sortStrings(v []string) {
 }
 
 func insertionSort(v []string) {
-	for i := 0; i < len(v); i++ {
+	for i := range v {
 		for j := i; j > 0 && v[j-1] > v[j]; j-- {
 			v[j], v[j-1] = v[j-1], v[j]
 		}
