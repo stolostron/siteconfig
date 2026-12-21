@@ -14,13 +14,20 @@
         {
             "description": "Disable non-security updates on release branches",
             "matchBaseBranches": ["/^release-/"],
-            "matchManagers": ["gomod"],
+            "matchManagers": ["gomod", "github-actions"],
             "enabled": false
         },
         {
-            "description": "Auto-approve patch and minor updates for Go dependencies",
+            "description": "Use strict constraints filtering for Go modules",
             "matchManagers": ["gomod"],
-            "matchUpdateTypes": ["patch", "minor"],
+            "constraintsFiltering": "strict"
+        },
+        {
+            "description": "Group patch, minor, and digest updates for Go dependencies",
+            "matchManagers": ["gomod"],
+            "matchUpdateTypes": ["patch", "minor", "digest"],
+            "matchPackageNames": ["!github.com/metal3-io/baremetal-operator/apis"],
+            "groupName": "go dependencies",
             "addLabels": ["dependencies", "go-mod", "lgtm", "approved"],
             "automerge": false
         },
@@ -32,12 +39,26 @@
             "automerge": false
         },
         {
-            "description": "Group Kubernetes dependencies",
+            "description": "Separate minor from patch for Kubernetes dependencies",
             "matchManagers": ["gomod"],
+            "matchPackageNames": ["/^k8s\\.io//", "/^sigs\\.k8s\\.io//"],
+            "separateMinorPatch": true
+        },
+        {
+            "description": "Group Kubernetes patch and digest updates",
+            "matchManagers": ["gomod"],
+            "matchUpdateTypes": ["patch", "digest"],
             "groupName": "kubernetes dependencies",
             "addLabels": ["dependencies", "kubernetes", "lgtm", "approved"],
             "automerge": false,
             "matchPackageNames": ["/^k8s\\.io//", "/^sigs\\.k8s\\.io//"]
+        },
+        {
+            "description": "Disable minor and major Kubernetes dependency updates",
+            "matchManagers": ["gomod"],
+            "matchUpdateTypes": ["minor", "major"],
+            "matchPackageNames": ["/^k8s\\.io//", "/^sigs\\.k8s\\.io//"],
+            "enabled": false
         },
         {
             "description": "Group OpenShift dependencies",
@@ -49,47 +70,6 @@
                 "/^github\\.com/openshift//",
                 "/^github\\.com/openshift-kni//"
             ]
-        },
-        {
-            "description": "Group Google API dependencies",
-            "matchManagers": ["gomod"],
-            "groupName": "google apis",
-            "addLabels": ["dependencies", "google-apis", "lgtm", "approved"],
-            "automerge": false,
-            "matchPackageNames": ["/^google\\.golang\\.org/genproto//", "/^google\\.golang\\.org/grpc//"]
-        },
-        {
-            "description": "Group golang.org/x dependencies",
-            "matchManagers": ["gomod"],
-            "groupName": "golang.org/x",
-            "addLabels": ["dependencies", "golang-x", "lgtm", "approved"],
-            "automerge": false,
-            "matchPackageNames": ["/^golang\\.org/x//"]
-        },
-        {
-            "description": "Group testing dependencies",
-            "matchManagers": ["gomod"],
-            "groupName": "testing dependencies",
-            "addLabels": ["dependencies", "testing", "lgtm", "approved"],
-            "automerge": false,
-            "matchPackageNames": ["/^github\\.com/onsi//", "/^github\\.com/stretchr/testify//", "/^go\\.uber\\.org/mock//"]
-        },
-        {
-            "description": "Group telemetry and observability dependencies",
-            "matchManagers": ["gomod"],
-            "groupName": "observability dependencies",
-            "addLabels": ["dependencies", "observability", "lgtm", "approved"],
-            "automerge": false,
-            "matchPackageNames": ["/^go\\.opentelemetry\\.io//", "/^github\\.com/prometheus//", "/^go\\.uber\\.org/zap//"]
-        },
-        {
-            "description": "Group utility and helper dependencies",
-            "matchManagers": ["gomod"],
-            "groupName": "utility dependencies",
-            "addLabels": ["dependencies", "utilities", "lgtm", "approved"],
-            "automerge": true,
-            "matchUpdateTypes": ["patch", "minor"],
-            "matchPackageNames": ["/^github\\.com/go-logr//", "/^gopkg\\.in/yaml//", "/^github\\.com/wI2L/jsondiff//"]
         },
         {
             "description": "Disable updates for the go directive in go.mod",
@@ -120,8 +100,10 @@
     ],
     "vulnerabilityAlerts": {
         "enabled": true,
-        "addLabels": ["security"],
-        "automerge": true
+        "groupName": "security fixes",
+        "groupSlug": "security-fixes",
+        "addLabels": ["security", "approved"],
+        "minimumReleaseAge": "3 days"
     },
     "osvVulnerabilityAlerts": true,
     "schedule": [
