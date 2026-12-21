@@ -203,7 +203,7 @@ ci-test-unit:
 		./...
 
 .PHONY: ci-job
-ci-job: common-deps-update generate fmt vet golangci-lint unittest test-envtest test-integration test-tool-installation shellcheck bashate enhancement-lint bundle-check
+ci-job: common-deps-update generate fmt vet golangci-lint unittest test-envtest test-integration test-tool-installation shellcheck bashate enhancement-lint markdownlint bundle-check
 
 ##@ Build
 
@@ -263,14 +263,35 @@ KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 MOCKGEN ?= $(LOCALBIN)/mockgen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
+NODE_OS ?= $(shell uname -s | tr '[:upper:]' '[:lower:]')
+NODE_ARCH ?= $(shell uname -m | sed -e 's/x86_64/x64/' -e 's/aarch64/arm64/')
+NODE_DIST ?= node-$(NODE_VERSION)-$(NODE_OS)-$(NODE_ARCH)
+NODE_DIR ?= $(LOCALBIN)/$(NODE_DIST)
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.4.3
 CONTROLLER_TOOLS_VERSION ?= v0.20.0
 MOCKGEN_VERSION ?= v0.6.0
+# Node 26 requires libatomic.so.1, which the Prow ci-job image lacks.
+NODE_VERSION ?= v24.24.0
 # Match the Kubernetes API and controller-runtime versions in go.mod.
 ENVTEST_K8S_VERSION ?= $(shell go list -m -f '{{.Version}}' k8s.io/api | awk -F'[v.]' '{printf "1.%d", $$3}')
 ENVTEST_VERSION ?= $(shell go list -m -f '{{.Version}}' sigs.k8s.io/controller-runtime | awk -F'[v.]' '{printf "release-%d.%d", $$2, $$3}')
+
+.PHONY: ensure-node
+ensure-node:
+	@hack/install-node.sh "$(NODE_VERSION)" "$(NODE_DIST)" "$(NODE_DIR)"
+
+.PHONY: markdownlint
+markdownlint: enhancement-lint ensure-node ## Run markdownlint against enhancement docs.
+	@echo "Running markdownlint"
+	@set -e; \
+	  export PATH="$(abspath $(NODE_DIR))/bin:$$PATH"; \
+	  tmp=$$(mktemp -d); \
+	  trap 'rm -rf "$$tmp"' EXIT; \
+	  cp hack/markdownlint/package.json hack/markdownlint/package-lock.json "$$tmp/"; \
+	  (cd "$$tmp" && npm ci --include=dev --ignore-scripts --no-audit --no-fund); \
+	  "$$tmp/node_modules/.bin/markdownlint-cli2" 'docs/enhancements/*.md'
 
 KUSTOMIZE_INSTALL_SCRIPT ?= "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh"
 
