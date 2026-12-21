@@ -1,0 +1,12 @@
+{
+  "name": "siteconfig-markdownlint",
+  "private": true,
+  "devDependencies": {
+    "markdownlint-cli2": "0.25.0"
+  },
+  "overrides": {
+    "micromark-extension-math": {
+      "katex": "0.18.2"
+    }
+  }
+}
