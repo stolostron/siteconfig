@@ -53,6 +53,7 @@ import (
 	"github.com/stolostron/siteconfig/internal/controller/deletion"
 	cierrors "github.com/stolostron/siteconfig/internal/controller/errors"
 	"github.com/stolostron/siteconfig/internal/controller/reinstall"
+	"github.com/stolostron/siteconfig/internal/controller/restoration"
 	ai_templates "github.com/stolostron/siteconfig/internal/templates/assisted-installer"
 	hcp_templates "github.com/stolostron/siteconfig/internal/templates/hosted-cluster"
 	ibi_templates "github.com/stolostron/siteconfig/internal/templates/image-based-installer"
@@ -61,7 +62,7 @@ import (
 const clusterInstanceFinalizer = "clusterinstance." + v1alpha1.Group + "/finalizer"
 
 // ClusterInstanceFieldManager is the field manager name used for Server-Side Apply operations
-const ClusterInstanceFieldManager = "siteconfig-controller"
+const ClusterInstanceFieldManager = restoration.ApplyFieldManager
 
 // Disaster recovery constants
 const (
@@ -142,7 +143,7 @@ func requeueForDeletion() ctrl.Result {
 //+kubebuilder:rbac:groups=metal3.io,resources=hostnetworkattachments,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=hypershift.openshift.io,resources=hostedclusters,verbs=get;create;update;patch;delete
 //+kubebuilder:rbac:groups=hypershift.openshift.io,resources=nodepools,verbs=get;create;update;patch;delete
-//+kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=create;update;patch;delete
+//+kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;create;update;patch;delete
 //+kubebuilder:rbac:groups=work.open-cluster-management.io,resources=manifestworks,verbs=get;list;watch
 //+kubebuilder:rbac:groups=config.openshift.io,resources=apiservers,verbs=get;list;watch
 
@@ -480,8 +481,8 @@ func (r *ClusterInstanceReconciler) handleFinalizer(
 		ctx, clusterInstance, nil, ptr.To(deletion.DefaultDeletionTimeout))
 
 	if err != nil {
-		if cierrors.IsDeletionTimeoutError(err) {
-			log.Warn("Finalization timed out; pausing reconciliation")
+		if cierrors.IsDeletionTimeoutError(err) || cierrors.IsRestorationConflictError(err) {
+			log.Warn("Finalization requires manual intervention; pausing reconciliation", zap.Error(err))
 			// Add paused annotation for manual intervention
 			if err1 := ci.ApplyPause(ctx, r.Client, log, clusterInstance, err.Error()); err1 != nil {
 				err = fmt.Errorf("encountered an error pausing ClusterInstance, error: %w", err1)
@@ -713,14 +714,16 @@ func applyObject(
 	return controllerutil.OperationResultUpdated, nil
 }
 
-// executeRenderedManifests applies objects and returns updated ManifestsRendered status
+// executeRenderedManifests executes the supplied operation and returns updated
+// ManifestsRendered status. manifestStatus labels success; it does not select the operation.
 func (r *ClusterInstanceReconciler) executeRenderedManifests(
 	ctx context.Context,
 	c client.Client,
 	log *zap.Logger,
 	clusterInstance *v1alpha1.ClusterInstance,
 	objects []ci.RenderedObject,
-	manifestStatus string, dryRun bool) (manifestsRendered []v1alpha1.ManifestReference, ok bool, err error) {
+	manifestStatus string,
+	operation renderedObjectOperation) (manifestsRendered []v1alpha1.ManifestReference, ok bool, err error) {
 
 	ok = true
 	manifestsRendered = append([]v1alpha1.ManifestReference{}, clusterInstance.Status.ManifestsRendered...)
@@ -731,8 +734,8 @@ func (r *ClusterInstanceReconciler) executeRenderedManifests(
 
 		status := v1alpha1.ManifestRenderedFailure
 		message := ""
-		if result, applyErr := r.applyRenderedObject(
-			ctx, c, log, clusterInstance, object.GetObject(), dryRun); applyErr != nil {
+		result, applyErr := operation(ctx, c, log, clusterInstance, object.GetObject())
+		if applyErr != nil {
 			errs = append(errs, applyErr)
 			ok = false
 			message = applyErr.Error()
@@ -746,6 +749,11 @@ func (r *ClusterInstanceReconciler) executeRenderedManifests(
 			manifestsRendered = append(manifestsRendered, *manifestRef)
 		} else {
 			manifestsRendered[index].UpdateStatus(manifestRef.Status, manifestRef.Message)
+			// Only a persisted apply moves the tracked API version. A successful
+			// dry-run must not record a version whose apply may still fail.
+			if applyErr == nil && manifestStatus != v1alpha1.ManifestRenderedValidated {
+				manifestsRendered[index].APIGroup = manifestRef.APIGroup
+			}
 		}
 	}
 
@@ -762,10 +770,8 @@ func (r *ClusterInstanceReconciler) validateRenderedManifests(
 	log := pLog.Named("validateRenderedManifests")
 	log.Info("Executing a dry-run validation on the rendered manifests")
 
-	dryRunClient := client.NewDryRunClient(r.Client)
-
-	manifestsRendered, rendered, err := r.executeRenderedManifests(ctx, dryRunClient, log,
-		clusterInstance, objects, v1alpha1.ManifestRenderedValidated, true)
+	manifestsRendered, rendered, err := r.executeRenderedManifests(ctx, r.Client, log,
+		clusterInstance, objects, v1alpha1.ManifestRenderedValidated, r.validateRenderedObject)
 
 	conditionReason := v1alpha1.Completed
 	conditionStatus := metav1.ConditionTrue
@@ -811,7 +817,7 @@ func (r *ClusterInstanceReconciler) applyRenderedManifests(
 	log.Info("Applying the rendered manifests")
 
 	manifestsRendered, rendered, err := r.executeRenderedManifests(ctx, r.Client,
-		log, clusterInstance, objects, v1alpha1.ManifestRenderedSuccess, false)
+		log, clusterInstance, objects, v1alpha1.ManifestRenderedSuccess, r.commitRenderedObject)
 
 	conditionReason := v1alpha1.Completed
 	conditionStatus := metav1.ConditionTrue
@@ -865,8 +871,8 @@ func (r *ClusterInstanceReconciler) pruneManifests(
 		ptr.To(deletion.DefaultDeletionTimeout))
 
 	if err != nil {
-		if cierrors.IsDeletionTimeoutError(err) {
-			log.Warn("Pruning operation timed out; manual intervention may be required", zap.Error(err))
+		if cierrors.IsDeletionTimeoutError(err) || cierrors.IsRestorationConflictError(err) {
+			log.Warn("Pruning requires manual intervention; pausing reconciliation", zap.Error(err))
 			// Add paused annotation for manual intervention
 			if err1 := ci.ApplyPause(ctx, r.Client, log, clusterInstance, err.Error()); err1 != nil {
 				err = fmt.Errorf("encountered an error pausing ClusterInstance, error: %w", err1)

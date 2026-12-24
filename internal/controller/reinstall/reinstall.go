@@ -357,6 +357,22 @@ func (r *ReinstallHandler) ensureRenderedManifestsAreDeleted(ctx context.Context
 			return
 		}
 
+		if cierrors.IsRestorationConflictError(err) {
+			// Restoration conflicts require correction and explicit unpause.
+			renderedManifestsDeletedCondition = reinstallRenderedManifestsDeletedConditionStatus(
+				metav1.ConditionFalse, v1alpha1.RestorationFailed, err.Error())
+			return
+		}
+		if cierrors.IsOnlyRestorationError(err) {
+			// Transient restoration API errors retry without pausing the CI. Any
+			// other failure in the same pass still takes the pause path below.
+			log.Info("Restoration hit a transient error; retrying", zap.Error(err))
+			renderedManifestsDeletedCondition = reinstallRenderedManifestsDeletedConditionStatus(
+				metav1.ConditionFalse, v1alpha1.InProgress, err.Error())
+			result = reconcile.Result{RequeueAfter: deletionRequeueWithMediumInterval}
+			err = nil
+			return
+		}
 		log.Error("Deletion encountered an error", zap.Error(err))
 		renderedManifestsDeletedCondition = reinstallRenderedManifestsDeletedConditionStatus(
 			metav1.ConditionFalse, v1alpha1.Failed, err.Error())
@@ -365,6 +381,10 @@ func (r *ReinstallHandler) ensureRenderedManifestsAreDeleted(ctx context.Context
 
 	if !deletionCompleted {
 		log.Info("Waiting for rendered manifests to be deleted")
+		// Also replaces a transient restoration error reported by an earlier pass;
+		// an unchanged condition does not trigger a status write.
+		renderedManifestsDeletedCondition = reinstallRenderedManifestsDeletedConditionStatus(
+			metav1.ConditionFalse, v1alpha1.InProgress, "Rendered manifests are being deleted")
 		result = reconcile.Result{Requeue: true, RequeueAfter: deletionRequeueWithMediumInterval}
 		return
 	}

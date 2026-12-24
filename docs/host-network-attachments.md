@@ -79,18 +79,19 @@ networking readiness. BMO remains responsible for configuring networking
 before provisioning requires it.
 
 A cluster-level template makes SiteConfig manage the HNA with that name in
-`spec.clusterName`. If the resource already exists, SiteConfig applies the
-template using server-side apply with forced field ownership. This can replace
-conflicting values for fields in the template and set SiteConfig's ownership
-label. SiteConfig deletes the HNA during deprovisioning and reinstall cleanup
-if the ClusterInstance owns it.
+`spec.clusterName`. SiteConfig uses server-side apply with forced field
+ownership for existing resources it manages. This can replace conflicting
+values for fields in the template. A claim by another ClusterInstance blocks
+the apply.
+
+During deprovisioning and reinstall cleanup, SiteConfig deletes HNAs and BMHs
+it created and restores eligible pre-existing resources it adopted, including
+BMHs selected through `hostRef`. See [resource restoration](resource-restoration.md)
+for eligibility, recovery tracking, and failure handling.
 
 To keep a pre-existing HNA under external management, reference its name and
 namespace from a node binding and leave that resource out of the cluster-level
 templates. SiteConfig leaves HNAs referenced this way untouched.
-
-SiteConfig deletes managed BMHs during deprovisioning and reinstall cleanup,
-including BMHs that existed before SiteConfig applied the rendered manifests.
 
 ## Day-2 changes
 

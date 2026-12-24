@@ -32,26 +32,45 @@ import (
 
 	"github.com/stolostron/siteconfig/api/v1alpha1"
 	ci "github.com/stolostron/siteconfig/internal/controller/clusterinstance"
+	"github.com/stolostron/siteconfig/internal/controller/restoration"
 )
 
 const (
 	// Bound the full read/handoff/apply sequence without extending parent deadlines.
 	bmhApplyTimeout = 30 * time.Second
-	// This annotation is internal bookkeeping, not a desired power-state input.
-	bmhOnlineInitializedAnnotation = v1alpha1.Group + "/online-initialized"
 	// Capture the restored lifecycle before reinstall can run or hosts are applied.
 	bmhOnlineRestoreBaselineAnnotation = "clusterinstance." + v1alpha1.Group + "/online-restore-baseline"
 	// This manager holds the initial value only until another controller changes it.
 	// It must never be reapplied once the normal manager has released online.
-	bmhInitialPowerFieldManager = "siteconfig-initial-power"
+	bmhInitialPowerFieldManager = restoration.InitialPowerFieldManager
 )
+
+func (r *ClusterInstanceReconciler) commitRenderedObject(
+	ctx context.Context, c client.Client, log *zap.Logger,
+	clusterInstance *v1alpha1.ClusterInstance, object unstructured.Unstructured,
+) (controllerutil.OperationResult, error) {
+	return r.applyRenderedObject(ctx, c, log, clusterInstance, object, false)
+}
+
+func (r *ClusterInstanceReconciler) validateRenderedObject(
+	ctx context.Context, c client.Client, log *zap.Logger,
+	clusterInstance *v1alpha1.ClusterInstance, object unstructured.Unstructured,
+) (controllerutil.OperationResult, error) {
+	if object.GroupVersionKind().Group != "metal3.io" || object.GetKind() != "BareMetalHost" {
+		return validateRenderedObject(ctx, c, log, clusterInstance, object)
+	}
+	return r.applyRenderedObject(ctx, client.NewDryRunClient(c), log, clusterInstance, object, true)
+}
 
 func (r *ClusterInstanceReconciler) applyRenderedObject(
 	ctx context.Context, c client.Client, log *zap.Logger,
 	clusterInstance *v1alpha1.ClusterInstance, object unstructured.Unstructured, dryRun bool,
 ) (controllerutil.OperationResult, error) {
 	if object.GroupVersionKind().Group != "metal3.io" || object.GetKind() != "BareMetalHost" {
-		return applyObject(ctx, c, log, object)
+		return applyRenderedObject(ctx, c, log, clusterInstance, object)
+	}
+	if err := restoration.ValidateTemplate(&object); err != nil {
+		return controllerutil.OperationResultNone, fmt.Errorf("invalid rendered resource: %w", err)
 	}
 	reader := r.APIReader
 	if reader == nil {
@@ -93,9 +112,10 @@ func applyBareMetalHost(
 	if err := validateBareMetalHostApply(existing, prepared); err != nil {
 		return controllerutil.OperationResultNone, err
 	}
+	adopted := shouldUseRestoration(clusterInstance, existing, prepared)
 	annotations := prepared.GetAnnotations()
-	annotations[bmhOnlineInitializedAnnotation] = bareMetalHostOnlineLifecycle(
-		clusterInstance, existing.GetAnnotations()[bmhOnlineInitializedAnnotation])
+	annotations[ci.BareMetalHostOnlineInitializedAnnotation] = bareMetalHostOnlineLifecycle(
+		clusterInstance, existing.GetAnnotations()[ci.BareMetalHostOnlineInitializedAnnotation])
 	prepared.SetAnnotations(annotations)
 	prepared.SetUID(existing.GetUID())
 	prepared.SetResourceVersion(existing.GetResourceVersion())
@@ -103,6 +123,13 @@ func applyBareMetalHost(
 		if err := preserveBareMetalHostOnline(ctx, c, existing, prepared, dryRun); err != nil {
 			return controllerutil.OperationResultNone, err
 		}
+	}
+	if adopted {
+		operation := restoration.Apply
+		if dryRun {
+			operation = restoration.Validate
+		}
+		return applyAdoptedResource(ctx, c, log, clusterInstance, existing, prepared, operation)
 	}
 	return applyObject(ctx, c, log, *prepared)
 }
@@ -126,7 +153,7 @@ func prepareBareMetalHostApply(
 	if annotations == nil {
 		annotations = make(map[string]string)
 	}
-	annotations[bmhOnlineInitializedAnnotation] = bareMetalHostOnlineLifecycle(clusterInstance, "")
+	annotations[ci.BareMetalHostOnlineInitializedAnnotation] = bareMetalHostOnlineLifecycle(clusterInstance, "")
 	prepared.SetAnnotations(annotations)
 
 	return prepared, nil
@@ -200,8 +227,8 @@ func bareMetalHostOnlineInitialized(
 	if ci.GetOwner(existing) != ci.GetOwner(prepared) {
 		return false
 	}
-	previousLifecycle := existing.GetAnnotations()[bmhOnlineInitializedAnnotation]
-	lifecycle := prepared.GetAnnotations()[bmhOnlineInitializedAnnotation]
+	previousLifecycle := existing.GetAnnotations()[ci.BareMetalHostOnlineInitializedAnnotation]
+	lifecycle := prepared.GetAnnotations()[ci.BareMetalHostOnlineInitializedAnnotation]
 	if bareMetalHostOnlineRestoreID(clusterInstance) != "" {
 		if ci.BareMetalHostReinstallLifecycle(clusterInstance) != "" {
 			// Only successful teardown for this object and restore authorizes a new
@@ -255,6 +282,7 @@ func preserveBareMetalHostOnline(
 		if err := c.Apply(ctx, configuration, client.FieldOwner(bmhInitialPowerFieldManager)); err != nil {
 			return fmt.Errorf("failed to hand off BMH online ownership: %w", err)
 		}
+		*existing = *handoff
 		prepared.SetResourceVersion(handoff.GetResourceVersion())
 	}
 	unstructured.RemoveNestedField(prepared.Object, "spec", "online")

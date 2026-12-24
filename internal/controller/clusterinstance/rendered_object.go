@@ -138,12 +138,9 @@ func (r *RenderedObject) ManifestReference() *v1alpha1.ManifestReference {
 }
 
 // MatchesIdentity checks if two RenderedObjects are equal based on identifying fields.
-// These fields are APIGroup, Kind, Name, and Namespace.
+// Identity excludes API version: served versions represent the same resource.
 func (r *RenderedObject) MatchesIdentity(other *RenderedObject) bool {
-	return r.GetAPIVersion() == other.GetAPIVersion() &&
-		r.GetKind() == other.GetKind() &&
-		r.GetName() == other.GetName() &&
-		r.GetNamespace() == other.GetNamespace()
+	return r.ManifestReference().MatchesIdentity(other.ManifestReference())
 }
 
 // IndexOfObjectByIdentity searches for a RenderedObject in the given RenderedObject slice based on

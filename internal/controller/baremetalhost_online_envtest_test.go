@@ -470,7 +470,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testRenderedTemplatePipeline(t *test
 			runPipeline()
 			f.assertOnline(t, desired, installer.online)
 			g.Expect(f.read(t, desired).GetAnnotations()).To(
-				HaveKeyWithValue(bmhOnlineInitializedAnnotation, string(instance.UID)),
+				HaveKeyWithValue(ci.BareMetalHostOnlineInitializedAnnotation, string(instance.UID)),
 				"the first apply must record which installation initialized host power",
 			)
 			if !installer.online {
@@ -530,7 +530,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testRenderedTemplatePipeline(t *test
 			// A rejected reinstall still resumes normal rendering. Exercise the
 			// actual default-disabled handler before reapplying the production template.
 			f.power(t, desired, !installer.online)
-			marker := f.read(t, desired).GetAnnotations()[bmhOnlineInitializedAnnotation]
+			marker := f.read(t, desired).GetAnnotations()[ci.BareMetalHostOnlineInitializedAnnotation]
 			store, err := configuration.NewConfigurationStore(configuration.NewDefaultConfiguration())
 			g.Expect(err).ToNot(HaveOccurred(), "the default configuration must be available")
 			g.Expect(store.GetAllowReinstalls()).To(BeFalse(), "this regression requires reinstalls to be disabled")
@@ -559,7 +559,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testRenderedTemplatePipeline(t *test
 			g.Expect(result.IsZero()).To(BeTrue(), "normal template rendering is allowed to resume")
 			runPipeline()
 			f.assertOnline(t, desired, !installer.online)
-			g.Expect(f.read(t, desired).GetAnnotations()).To(HaveKeyWithValue(bmhOnlineInitializedAnnotation, marker),
+			g.Expect(f.read(t, desired).GetAnnotations()).To(HaveKeyWithValue(ci.BareMetalHostOnlineInitializedAnnotation, marker),
 				"a rejected request must not advance the initialization marker")
 		})
 	}
@@ -606,7 +606,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testRestartAfterPartialWrite(t *test
 			g.Expect(err).To(HaveOccurred(), "the injected partial-write failure must propagate so reconciliation can retry")
 			g.Expect(injected).To(BeTrue(), "the test must reach the intended write failure before exercising restart recovery")
 			g.Expect(f.read(t, desired).GetAnnotations()).To(
-				HaveKeyWithValue(bmhOnlineInitializedAnnotation, string(cluster.UID)),
+				HaveKeyWithValue(ci.BareMetalHostOnlineInitializedAnnotation, string(cluster.UID)),
 				"the committed write must retain initialization so a retry cannot replay the power default",
 			)
 			f.assertOnline(t, desired, false)
@@ -694,7 +694,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testMultipleHosts(t *testing.T) {
 				},
 			})
 			manifests, applied, err := r.executeRenderedManifests(
-				ctx, failingClient, log, cluster, objects, v1alpha1.ManifestRenderedSuccess, false,
+				ctx, failingClient, log, cluster, objects, v1alpha1.ManifestRenderedSuccess, r.commitRenderedObject,
 			)
 			g.Expect(err).To(HaveOccurred(), "the second-host failure must propagate even though the first host was initialized")
 			g.Expect(injected).To(BeTrue(),
@@ -705,7 +705,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testMultipleHosts(t *testing.T) {
 				"the first host must retain its successful initialization status")
 			g.Expect(manifests[1].Status).To(Equal(v1alpha1.ManifestRenderedFailure),
 				"the failed second host must have its own failure status")
-			g.Expect(f.read(t, first).GetAnnotations()).To(HaveKeyWithValue(bmhOnlineInitializedAnnotation, string(cluster.UID)),
+			g.Expect(f.read(t, first).GetAnnotations()).To(HaveKeyWithValue(ci.BareMetalHostOnlineInitializedAnnotation, string(cluster.UID)),
 				"the first host must retain its initialization marker across another host failure")
 			absent := &unstructured.Unstructured{}
 			absent.SetGroupVersionKind(second.GroupVersionKind())
@@ -719,7 +719,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testMultipleHosts(t *testing.T) {
 			instance := cluster.DeepCopy()
 			instance.Status.ManifestsRendered = manifests
 			manifests, applied, err = restarted.executeRenderedManifests(
-				ctx, c, log, instance, objects, v1alpha1.ManifestRenderedSuccess, false,
+				ctx, c, log, instance, objects, v1alpha1.ManifestRenderedSuccess, restarted.commitRenderedObject,
 			)
 			g.Expect(err).ToNot(HaveOccurred(), "retry the partial apply using only persisted per-host initialization state")
 			g.Expect(applied).To(BeTrue(), "both hosts must apply successfully after the transient failure clears")
@@ -732,12 +732,12 @@ func (f *bareMetalHostOnlineEnvtestFixture) testMultipleHosts(t *testing.T) {
 			f.assertOnline(t, first, !initial)
 			f.assertOnline(t, second, initial)
 			g.Expect(f.read(t, second).GetAnnotations()).To(
-				HaveKeyWithValue(bmhOnlineInitializedAnnotation, string(cluster.UID)),
+				HaveKeyWithValue(ci.BareMetalHostOnlineInitializedAnnotation, string(cluster.UID)),
 				"the second host must record initialization when its retry first succeeds",
 			)
 			f.power(t, second, !initial)
 			_, applied, err = restarted.executeRenderedManifests(
-				ctx, c, log, instance, objects, v1alpha1.ManifestRenderedSuccess, false,
+				ctx, c, log, instance, objects, v1alpha1.ManifestRenderedSuccess, restarted.commitRenderedObject,
 			)
 			g.Expect(err).ToNot(HaveOccurred(), "later metadata applies must continue to succeed for both initialized hosts")
 			g.Expect(applied).To(BeTrue(), "later applies must not replay either host power default")
@@ -855,13 +855,13 @@ func (f *bareMetalHostOnlineEnvtestFixture) testLegacyHostAdoption(t *testing.T)
 			}
 			g.Expect(f.apply(desired, true)).To(Succeed(),
 				"validate legacy-host adoption without persisting initialization metadata")
-			g.Expect(f.read(t, desired).GetAnnotations()).ToNot(HaveKey(bmhOnlineInitializedAnnotation),
+			g.Expect(f.read(t, desired).GetAnnotations()).ToNot(HaveKey(ci.BareMetalHostOnlineInitializedAnnotation),
 				"dry-run adoption must not persist the initialization marker")
 			g.Expect(f.apply(desired, false)).To(Succeed(),
 				"adopt the legacy host without replaying the template power-off default")
 			f.assertOnline(t, desired, true)
 			g.Expect(f.read(t, desired).GetAnnotations()).To(
-				HaveKeyWithValue(bmhOnlineInitializedAnnotation, string(cluster.UID)),
+				HaveKeyWithValue(ci.BareMetalHostOnlineInitializedAnnotation, string(cluster.UID)),
 				"successful adoption must record the current installation identity",
 			)
 			owns, err := siteConfigOwnsOnline(f.read(t, desired))
@@ -889,7 +889,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testUnsuccessfulReinstall(t *testing
 				_, err := applyBareMetalHost(ctx, c, c, log, original, *desired, false)
 				g.Expect(err).ToNot(HaveOccurred(), "initialize the existing installation")
 				f.power(t, desired, true)
-				marker := f.read(t, desired).GetAnnotations()[bmhOnlineInitializedAnnotation]
+				marker := f.read(t, desired).GetAnnotations()[ci.BareMetalHostOnlineInitializedAnnotation]
 				next := original.DeepCopy()
 				next.Spec.Reinstall = &v1alpha1.ReinstallSpec{Generation: "unsuccessful-attempt"}
 				next.Status.Reinstall = &v1alpha1.ReinstallStatus{
@@ -906,7 +906,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testUnsuccessfulReinstall(t *testing
 				_, err = applyBareMetalHost(ctx, c, c, log, next, *desired, false)
 				g.Expect(err).ToNot(HaveOccurred(), "metadata must remain applicable after the failed request")
 				f.assertOnline(t, desired, true)
-				g.Expect(f.read(t, desired).GetAnnotations()).To(HaveKeyWithValue(bmhOnlineInitializedAnnotation, marker),
+				g.Expect(f.read(t, desired).GetAnnotations()).To(HaveKeyWithValue(ci.BareMetalHostOnlineInitializedAnnotation, marker),
 					"a failed request must retain the last initialized installation")
 			})
 		}
@@ -983,7 +983,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testRestoration(t *testing.T) {
 			_, err = restarted.applyRenderedObject(ctx, c, log, restored, *desired, false)
 			g.Expect(err).ToNot(HaveOccurred(), "adopt a handled restore without resetting the installed host power state")
 			f.assertOnline(t, desired, true)
-			g.Expect(f.read(t, desired).GetAnnotations()[bmhOnlineInitializedAnnotation]).To(HavePrefix("restored-uid"),
+			g.Expect(f.read(t, desired).GetAnnotations()[ci.BareMetalHostOnlineInitializedAnnotation]).To(HavePrefix("restored-uid"),
 				"restore adoption must migrate initialization tracking to the restored ClusterInstance UID")
 			// Restore may omit status and may contain an unprocessed reinstall
 			// request. The surviving BMH marker must remain authoritative then.
@@ -996,7 +996,7 @@ func (f *bareMetalHostOnlineEnvtestFixture) testRestoration(t *testing.T) {
 			if alreadyReinstalled {
 				expectedLifecycle += ":first-reinstall"
 			}
-			g.Expect(f.read(t, desired).GetAnnotations()).To(HaveKeyWithValue(bmhOnlineInitializedAnnotation, expectedLifecycle),
+			g.Expect(f.read(t, desired).GetAnnotations()).To(HaveKeyWithValue(ci.BareMetalHostOnlineInitializedAnnotation, expectedLifecycle),
 				"the restored marker must retain the previous initialized generation")
 			restored.Spec.Reinstall = &v1alpha1.ReinstallSpec{Generation: "next-reinstall"}
 			restored.Status.Reinstall = &v1alpha1.ReinstallStatus{ObservedGeneration: "next-reinstall"}

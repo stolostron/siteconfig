@@ -188,14 +188,16 @@ test-integration-deps: envtest
 endif
 
 .PHONY: test-integration
-test-integration: test-integration-deps ## Test generated CRD persistence and validation in a local API server.
+test-integration: test-integration-deps ## Test generated CRDs and rendered resource lifecycle in a local API server.
 	@set -e; assets="$(KUBEBUILDER_ASSETS)"; \
 	if [ -z "$$assets" ]; then \
 		assets=$$("$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)/k8s" -i -p path); \
 	fi; \
 	test -n "$$assets"; \
 	unset TEST_ASSET_KUBE_APISERVER TEST_ASSET_ETCD TEST_ASSET_KUBECTL; \
-	KUBEBUILDER_ASSETS="$$assets" go test -mod=vendor -tags=integration -count=1 -v ./test/integration/...
+	export KUBEBUILDER_ASSETS="$$assets"; \
+	go test -mod=vendor -tags=integration -count=1 -v ./test/integration/...; \
+	go test -mod=vendor -tags=integration -count=1 -v ./internal/controller -run 'Integration$$'
 
 .PHONY: ci-test-unit
 ci-test-unit:

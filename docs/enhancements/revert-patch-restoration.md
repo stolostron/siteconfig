@@ -9,7 +9,7 @@ approvers:
 api-approvers:
   - "@sakhoury"
 creation-date: 2026-10-28
-last-updated: 2026-12-03
+last-updated: 2026-12-16
 status: provisional
 tracking-link:
   - https://issues.redhat.com/browse/CNF-22913
@@ -32,8 +32,8 @@ see-also:
 This enhancement lets SiteConfig adopt eligible pre-existing rendered resources
 and restore their original field values during ClusterInstance (CI) deletion,
 manifest pruning, and reinstall cleanup. A durable, versioned recovery record
-is persisted atomically with each apply; cleanup generates a guarded JSON Patch
-that restores tracked fields, preserves unrelated changes, and releases
+is persisted atomically with each apply; cleanup generates guarded JSON Patches
+that restore tracked fields, preserve unrelated changes, and then release
 SiteConfig ownership. Resources created by SiteConfig retain their normal
 deletion behavior. The mechanism applies to every rendered resource kind.
 
@@ -108,6 +108,12 @@ namespace/name to resume recovery even when its Kubernetes UID has changed.
 5. Transactional cleanup across resources, protection from external deletion,
    or automatic translation of incompatible API schemas.
 6. Adding a new external backup store.
+7. Compensating for admission control that changes a committed write differently
+   from its dry-run preview, or for other writers that change or remove
+   SiteConfig's ownership label and recovery annotations. SiteConfig detects
+   what it can and reports a conflict, but does not undo the committed write,
+   including the final write that releases recovery data; see
+   [Limitations](#limitations).
 
 ## Proposal
 
@@ -236,8 +242,8 @@ The scope includes all actual SiteConfig changes outside excluded paths:
   field's baseline immediately and releases its recovery tracking. The SSA
   request first marks that field as retiring while retaining its current
   value, so required fields remain valid.
-  A guarded patch restores the baseline and releases SSA ownership and recovery
-  tracking together, even if the value is already restored. An interrupted
+  Two guarded patches restore the baseline and then release its SSA ownership
+  and recovery tracking, even if the value is already restored. An interrupted
   reconciliation completes retirement before the next apply. This partial
   restoration retains the claim and recovery metadata for remaining fields.
   A field changed again later gets a new baseline.
@@ -263,7 +269,7 @@ managed template field. Existing/legacy hosts without an original baseline
 cannot acquire one by inferring it from initialization or managed-field records.
 
 CI deletion, manifest pruning and eligible reinstall cleanup can restore that
-captured value under the ordinary ownership and atomic-restoration guards.
+captured value under the ordinary ownership and restoration guards.
 This explicit cleanup is separate from metadata updates during an installation.
 The restoration implementation must preserve this distinction; this proposal
 does not replace the power-initialization behavior with generic field retirement.
@@ -318,19 +324,35 @@ to `disabled`.
 deletion, pruning or eligible reinstall cleanup for the example above, assume
 the live values are still those rendered, the resource version when last modified
 by SiteConfig is `12345`, and unrelated labels/annotations keep those maps
-nonempty. The controller generates a JSON Patch with the following operations.
+nonempty. The controller generates two JSON Patches (see
+[Restoration Writes and Completion](#restoration-writes-and-completion)).
 `<current BMH UID>` stands for the actual UID, not a literal value sent to the
 API. Operation order may vary after the guards.
+
+The first patch restores the tracked fields and keeps the claim and recovery
+record:
 
 ```json
 [
   {"op": "replace", "path": "/metadata/resourceVersion", "value": "12345"},
   {"op": "test", "path": "/metadata/uid", "value": "<current BMH UID>"},
   {"op": "replace", "path": "/spec/online", "value": false},
-  {"op": "replace", "path": "/spec/automatedCleaningMode", "value": "disabled"},
+  {"op": "replace", "path": "/spec/automatedCleaningMode", "value": "disabled"}
+]
+```
+
+After verifying that response, the second patch is guarded by its resource
+version, shown here as `12346`. It removes the claim and recovery annotations
+and replaces `managedFields` without SiteConfig's entries:
+
+```json
+[
+  {"op": "replace", "path": "/metadata/resourceVersion", "value": "12346"},
+  {"op": "test", "path": "/metadata/uid", "value": "<current BMH UID>"},
   {"op": "remove", "path": "/metadata/labels/siteconfig.open-cluster-management.io~1owned-by"},
   {"op": "remove", "path": "/metadata/annotations/siteconfig.open-cluster-management.io~1adopted"},
-  {"op": "remove", "path": "/metadata/annotations/siteconfig.open-cluster-management.io~1revert-patch"}
+  {"op": "remove", "path": "/metadata/annotations/siteconfig.open-cluster-management.io~1revert-patch"},
+  {"op": "replace", "path": "/metadata/managedFields", "value": ["<entries of other managers>"]}
 ]
 ```
 
@@ -345,23 +367,45 @@ means the template omitted `automatedCleaningMode` and its original value must
 now be restored. BMH `online` is not retired by omission during an active
 installation; its saved baseline remains available for explicit cleanup.
 
-#### Atomic Restoration and Completion
+#### Restoration Writes and Completion
 
 Cleanup validates the recovery owner and current ownership label, then constructs
 the intended restored object from the saved original values regardless of later
-changes to tracked fields. It generates a JSON Patch with resource-version and
-UID guards. Before committing it, SiteConfig dry-runs that exact patch and
-verifies the returned content matches the intended restoration.
-Schema pruning, defaulting, or admission that changes the intended result blocks
-restoration while preserving the recovery data. Admission must behave consistently
-between the preview and real request.
+changes to tracked fields. It commits that object in two JSON Patches, each with
+resource-version and UID guards. SiteConfig dry-runs each patch and checks both
+the preview and the committed response against the intended result:
 
-Final restoration removes `owned-by`, `adopted`, and `revert-patch` in the same
-persisted patch as the field changes. If updating `ManifestsRendered` afterward
-fails, the retry encounters an unowned resource and completes bookkeeping without
-deleting it. No permanent completion marker is needed; later adoption starts a
-new baseline. Restoration is atomic per resource, not across all resources;
-normal descending sync waves still apply.
+1. The first patch restores the tracked fields while keeping `owned-by`,
+   `adopted`, and the unchanged `revert-patch` record.
+2. The second patch, guarded by the first response's resource version, removes
+   `owned-by`, `adopted`, and `revert-patch` together and releases SiteConfig's
+   SSA field ownership.
+
+Two writes are required because the API server records the manager of every
+write as the owner of the fields it changes. A single patch that restored values
+and released ownership would leave SiteConfig owning each restored value. The
+second patch changes only metadata, so it can release that ownership as well.
+The record is kept until the first response is verified, so a restoration that
+admission changes on commit can still be retried, provided admission leaves the
+ownership label and recovery record in place (see [Limitations](#limitations)).
+
+Schema pruning, defaulting, or admission that changes the intended result
+blocks restoration; the recovery data is preserved unless admission removes it.
+A value the API server supplies at a path restored to absent, such as a schema
+default, is accepted. Admission must behave consistently between the preview
+and real request; a change to the committed second patch is reported but not
+repaired (see [Limitations](#limitations)). Removing a field from a template
+uses the same two writes, keeping the claim and the record for the fields still
+tracked.
+
+The second patch is the completion point. If updating `ManifestsRendered`
+afterward fails, the retry finds the resource unowned or claimed by another
+ClusterInstance and completes bookkeeping without deleting it. No permanent completion marker is needed; later
+adoption starts a new baseline. A failure before the second patch leaves the
+recovery record in place, so cleanup retries the restoration, unless admission
+removed the ownership label or recovery record in the first patch (see
+[Limitations](#limitations)). Restoration is not transactional across
+resources; normal descending sync waves still apply.
 
 If the ownership label has been removed, cleanup leaves field values unchanged
 and releases recovery annotations belonging to this CI. Invalid recovery data
@@ -372,10 +416,13 @@ are left alone; inconsistent ownership blocks restoration.
 
 A restoration conflict immediately pauses reconciliation, reports the failing
 manifest with `restoration-failed` and an error, and retains the CI finalizer
-during deletion. Reinstall reports `RestorationFailed`. The resource and recovery
-data remain unchanged; already completed resources are not rolled back. This does
-not depend on the 30-minute deletion timeout, which requires a target deletion
-timestamp that a rejected restoration never acquires.
+during deletion. Reinstall reports `RestorationFailed`. A conflict found before
+the first patch leaves the resource and recovery data unchanged. After the first
+patch, its restored values and the recovery record remain for the retry. A
+conflict found in a committed response cannot undo that write (see
+[Limitations](#limitations)). Already completed resources are not rolled back.
+This does not depend on the 30-minute deletion timeout, which requires a target
+deletion timestamp that a rejected restoration never acquires.
 
 For restoration-triggered pauses, `status.paused.reason` must identify restoration
 as the cause, name the affected resource, and explain the failure. This applies
@@ -431,6 +478,18 @@ the resource is absent.
 * Resources already owned by SiteConfig before this feature was enabled have no
   saved original values. SiteConfig cannot reconstruct values it previously
   overwrote, so these resources retain their existing deletion behavior.
+* Admission must treat each committed write like its dry-run preview. SiteConfig
+  compares tracked fields, and its own ownership label and recovery annotations,
+  in each committed response and reports a conflict on any difference, but the
+  write is already persisted:
+  * A change at an untracked path has no baseline and is not restored.
+  * A change to a restored value in the release write is not repaired; cleanup
+    treats the resource as released without restoring that value.
+  * Removing the recovery record while restoring leaves nothing for a retry.
+  * Removing the recovery annotations while keeping the ownership label makes
+    cleanup treat the adopted resource as SiteConfig-created and delete it.
+
+  Other writers that edit or remove these annotations cause the same outcomes.
 
 ### API Extensions
 
@@ -474,9 +533,9 @@ contract; an unknown format must block processing rather than permit deletion.
 | A competing CI or creator claims the same object | Check the ownership label and recovery owner against the same live version; create absent objects without SSA upsert. |
 | Recovery metadata is lost, corrupt, too large, or unsupported | Keep an independent adopted marker; reject invalid records and oversized atomic applies. Pause unsafe restoration and preserve available recovery data. |
 | Another writer changes a tracked field | Document that restoration deliberately returns tracked fields, lists, and atomic maps to their baselines; untracked fields survive. |
-| API conversion or admission changes the intended restored values | Dry-run the exact patch and compare the returned content with the intended result; block incompatible restoration. Admission must be consistent between preview and commit. |
+| API conversion or admission changes the intended restored values | Dry-run each patch and compare the preview and committed response with the intended result; block incompatible restoration. Admission must be consistent between preview and commit. |
 | Original values include sensitive data | Keep recovery data under the resource's own access controls and backup lifecycle; avoid logging record contents and document annotation exposure. |
-| A status-write failure follows successful restoration | Release ownership and recovery metadata in the same patch as restored fields; retries complete bookkeeping for the now-unowned object without deleting it. |
+| A status-write failure follows successful restoration | Release ownership and recovery metadata together, after the restored fields are verified; retries complete bookkeeping for the now-unowned object without deleting it. |
 | An older controller deletes adopted resources | Require restoration and release of ownership before downgrade. Annotations alone cannot protect resources from an older controller. |
 
 ### Drawbacks
@@ -541,7 +600,7 @@ hardware provisioning, or cluster lifecycle manager behavior.
 
 - [ ] Design reviewed and approved by maintainers
 - [ ] Claim checks and create-only race handling implemented with tests
-- [ ] Capture, retirement, atomic restoration, and recovery format implemented
+- [ ] Capture, retirement, two-step restoration, and recovery format implemented
       with adequate unit and API-server integration coverage
 - [ ] Finalization, pruning, and reinstall retries qualified, including
       status-write failures and compatible API-version changes
@@ -609,6 +668,8 @@ while adopted resources remain active; restore and release them first.
 ## Implementation History
 
 - 2026-10-28: Created this proposal for baseline-only resource restoration.
+- 2026-12-16: Recorded admission that differs between a committed write and its
+  preview, and external changes to SiteConfig's recovery metadata, as non-goals.
 
 ## Alternatives
 

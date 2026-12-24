@@ -50,6 +50,8 @@ const (
 	TimedOut    ClusterInstanceConditionReason = "TimedOut"
 	InProgress  ClusterInstanceConditionReason = "InProgress"
 	Unknown     ClusterInstanceConditionReason = "Unknown"
+	// RestorationFailed requires correction and unpause before cleanup can retry.
+	RestorationFailed ClusterInstanceConditionReason = "RestorationFailed"
 )
 
 // The following constants define the different reinstall condition types
