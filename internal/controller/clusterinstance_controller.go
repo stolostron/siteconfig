@@ -120,6 +120,9 @@ func requeueForDeletion() ctrl.Result {
 }
 
 //nolint:lll
+//+kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
+//+kubebuilder:rbac:groups=siteconfig.open-cluster-management.io,resources=clusterinstanceprovisioning,verbs=provision
+//+kubebuilder:rbac:groups=siteconfig.open-cluster-management.io,resources=baremetalhostallocations,verbs=allocate
 //+kubebuilder:rbac:groups=siteconfig.open-cluster-management.io,resources=clusterinstances,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=siteconfig.open-cluster-management.io,resources=clusterinstances/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=siteconfig.open-cluster-management.io,resources=clusterinstances/finalizers,verbs=update

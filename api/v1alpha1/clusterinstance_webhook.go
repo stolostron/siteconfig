@@ -36,7 +36,7 @@ const validationFailedMsg = "validation failed"
 type clusterInstanceValidator struct{}
 
 // Ensure clusterInstanceValidator implements the admission.Validator interface.
-var _ admission.Validator[*ClusterInstance] = &clusterInstanceValidator{}
+var _ admission.Validator[*ClusterInstance] = &authorizedClusterInstanceValidator{}
 
 //nolint:lll
 // NOTE: The 'path' attribute must follow a specific pattern and should not be modified directly here.
@@ -46,7 +46,7 @@ var _ admission.Validator[*ClusterInstance] = &clusterInstanceValidator{}
 // SetupWebhookWithManager will setup the manager to manage the webhooks
 func (r *ClusterInstance) SetupWebhookWithManager(mgr ctrl.Manager) error {
 	err := ctrl.NewWebhookManagedBy(mgr, &ClusterInstance{}).
-		WithValidator(&clusterInstanceValidator{}).
+		WithValidator(&authorizedClusterInstanceValidator{client: mgr.GetClient()}).
 		Complete()
 	if err != nil {
 		return fmt.Errorf("encountered an error creating a new webhook builder for ClusterInstance: %w", err)
@@ -163,12 +163,5 @@ func (v *clusterInstanceValidator) ValidateUpdate(
 	}
 
 	log.Info("Validations passed for update request")
-	return nil, nil
-}
-
-// ValidateDelete implements admission.Validator so a webhook will be registered for the type
-func (v *clusterInstanceValidator) ValidateDelete(
-	ctx context.Context, obj *ClusterInstance,
-) (admission.Warnings, error) {
 	return nil, nil
 }
