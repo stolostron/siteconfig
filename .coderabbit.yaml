@@ -126,9 +126,11 @@ reviews:
           CONTRIBUTING.md requires an enhancement proposal to be merged before
           the implementation PR.
           Applies when the PR adds, removes or renames a field in
-          api/v1alpha1/*_types.go, adds a controller, or adds an operator
-          config key. Does not apply to bug fixes, refactors, docs or
-          dependency updates.
+          api/v1alpha1/*_types.go, adds a controller, adds an operator
+          config key, changes what a webhook accepts or rejects, changes
+          the RBAC permissions the operator or its users need, or
+          significantly changes existing operator behaviour. Does not
+          apply to bug fixes, refactors, docs or dependency updates.
           Pass if it does not apply, if a file under docs/enhancements/ on
           the base branch describes the change, or if the PR only adds that
           file. Otherwise fail.
