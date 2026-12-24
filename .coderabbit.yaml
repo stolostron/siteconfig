@@ -11,15 +11,8 @@ reviews:
     # Never pause, so the final commit of a PR is always reviewed.
     auto_pause_after_reviewed_commits: 0
 
-  high_level_summary_instructions: |
-    Start with a table of added lines (approximate) split into production Go,
-    test Go, docs and samples, and generated files.
-    Then list what the PR adds to the supported surface (API fields, config
-    keys, labels, annotations, controllers, RBAC rules), or "none".
-    Then name the file under docs/enhancements/ in the repository that
-    describes this change, or "none". It is usually not part of the PR.
-    Then a short summary of the behaviour change.
-    Do not add questions, concerns or notes about the counts.
+  # Keeps CodeRabbit from adding its own summary to the PR description.
+  high_level_summary: false
 
   merge_risk_instructions: |
     siteconfig is an operator that provisions, reinstalls and deletes
@@ -38,6 +31,18 @@ reviews:
     - path: "**/*.go"
       instructions: |
         golangci-lint runs in CI, so do not comment on what it reports.
+
+    # Copy of the org entry, changed only to allow Go pseudo-versions. Check it
+    # against the org file when that changes.
+    - path: "**/{go.mod,go.sum,requirements*.txt,pyproject.toml,package*.json}"
+      instructions: |
+        Supply chain security (prodsec-skills):
+        - New deps: justify need, check license compatibility (Apache 2.0 / MIT preferred)
+        - Flag known CVEs (cross-ref osv.dev)
+        - No pre-release or yanked versions in production. Do not treat a Go
+          pseudo-version, which ends in a timestamp and a commit hash, as a
+          pre-release.
+        - go.sum entries must correspond to entries in go.mod
 
     - path: "{api,cmd,internal,docs/enhancements}/**"
       instructions: |
@@ -64,9 +69,11 @@ reviews:
           in this diff or already in the repo? Name the copies.
         - If a file in docs/enhancements/ covers this feature, does the code
           do what the proposal says? Name each difference.
-        - Are there comments that only restate the next line of code? Raise
-          it once for the whole PR with up to three examples. Leave godoc
-          and API field comments alone.
+        - Does the PR add comments that only restate the next line of code, or
+          that are longer than two lines? Raise it once for the whole PR with
+          up to three examples, and say what to cut. Leave license headers,
+          kubebuilder markers, API field comments and doc comments on exported
+          identifiers alone.
 
     # Replaces the org entry to drop its assertion-message rule.
     - path: "**/*_test.go"
@@ -91,10 +98,15 @@ reviews:
         another proposal.
 
   pre_merge_checks:
+    # With the summary off, this would check descriptions against the PR
+    # template, which is optional here.
+    description:
+      mode: "off"
     custom_checks:
       # Replaces the org check to drop its assertion-message rule.
       - name: "Test Structure and Quality"
         mode: warning
+        uses_linked_issues: false
         instructions: |
           Review the Go tests this PR adds or changes. Fail if any of them:
           1. Asserts several unrelated behaviors in one It block or Test
@@ -108,6 +120,7 @@ reviews:
 
       - name: "PR size and scope"
         mode: warning
+        uses_linked_issues: false
         instructions: |
           Count the lines this PR adds to production Go with git diff
           --numstat from the merge base to the head of the PR (BASE...HEAD),
@@ -115,13 +128,18 @@ reviews:
           every *.go file except *_test.go, files under vendor/, test/,
           bundle/ or config/, and generated files (zz_generated*,
           *_generated.go).
-          Pass if the count is 500 or less, or if the PR description explains
-          why the change cannot be split.
-          Otherwise fail. Report the count and propose a split into PRs that
-          each build and pass tests on their own.
+          Pass if the PR makes one logical change, and either the count is 500
+          or less or the PR description explains why it cannot be split.
+          Otherwise fail. A PR that mixes unrelated changes fails at any size,
+          for example a refactor with an unrelated behaviour change. Anything
+          the change needs is part of it, such as tests, docs, samples,
+          tooling or generated files. A PR that only updates dependencies is
+          one change, even if it updates several. Report the count and propose
+          a split into PRs that each build and pass tests on their own.
 
       - name: "Enhancement proposal first"
         mode: warning
+        uses_linked_issues: false
         instructions: |
           CONTRIBUTING.md requires an enhancement proposal to be merged before
           the implementation PR.
