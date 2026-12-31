@@ -237,10 +237,10 @@ func applyManagedCopy(
 
 // cleanupSharedExtraManifests removes obsolete owned copies only after the new rendered resources
 // have been applied successfully. Source and ownership checks protect unrelated ConfigMaps.
-// A suppressed installer is not applied, so its live spec may still name a copy removed here. That
-// is intended: neither installer reads its manifest refs after provisioning, a reinstall replaces
-// the install CR, and retaining copies based on live installer specs would stop the ClusterInstance
-// spec from being the source of truth for which copies exist.
+// A copy referenced by either the ClusterInstance or the live installer is retained. The installer
+// keeps its install-time reference after a day-N repoint, and a suppressed installer is not
+// applied, so its live spec must be inspected as well. A failed installer lookup stops cleanup
+// without deleting potentially referenced copies.
 func (r *ClusterInstanceReconciler) cleanupSharedExtraManifests(ctx context.Context,
 	clusterInstance *v1alpha1.ClusterInstance) error {
 	copies := &corev1.ConfigMapList{}
@@ -253,6 +253,13 @@ func (r *ClusterInstanceReconciler) cleanupSharedExtraManifests(ctx context.Cont
 		if ref.Namespace == v1alpha1.SharedResourcesNamespace {
 			referenced[ref.Name] = true
 		}
+	}
+	installerRefs, err := r.installerReferencedExtraManifests(ctx, clusterInstance)
+	if err != nil {
+		return err
+	}
+	for name := range installerRefs {
+		referenced[name] = true
 	}
 	for i := range copies.Items {
 		cm := &copies.Items[i]
