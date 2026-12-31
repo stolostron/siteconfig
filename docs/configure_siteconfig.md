@@ -390,3 +390,25 @@ those owners are removed.
 ClusterInstance of that kind; their owned copies are then garbage-collected. The
 shared namespace and its ConfigMaps are not owned by a CRD and remain until
 removed manually.
+
+### Remove the shared namespace
+
+Uninstalling ACM keeps `siteconfig-shared-resources` because it can hold
+ConfigMaps you created. You can remove it after the uninstall.
+
+1. Back up any ConfigMaps you want to keep.
+
+2. Check that no SiteConfig operator pod is left. A running operator recreates
+   the namespace.
+
+   ```sh
+   oc get pods -A -l control-plane=siteconfig-controller-manager
+   ```
+
+3. Delete the namespace.
+
+   ```sh
+   oc delete namespace siteconfig-shared-resources
+   ```
+
+ClusterInstances left on the hub can no longer use the shared ConfigMaps.
