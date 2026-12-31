@@ -187,15 +187,32 @@ test-integration-deps: envtest
 	@"$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)/k8s" -p path
 endif
 
+# CRDs of the kinds the built-in templates render, generated from the vendored API types.
+RENDER_CRD_DIR ?= $(LOCALBIN)/render-crds
+# go test runs in the package directory, so a relative path would not resolve there.
+RENDER_CRD_ABSDIR = $(abspath $(RENDER_CRD_DIR))
+RENDER_CRD_PACKAGES ?= github.com/openshift/hive/apis/hive/v1 \
+	github.com/openshift/assisted-service/api/v1beta1 \
+	github.com/openshift/assisted-service/api/hiveextension/v1beta1 \
+	github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1 \
+	github.com/metal3-io/baremetal-operator/apis/metal3.io/v1beta1
+
+.PHONY: test-integration-crds
+test-integration-crds: controller-gen
+	GOFLAGS=-mod=vendor $(CONTROLLER_GEN) crd:allowDangerousTypes=true \
+		$(foreach pkg,$(RENDER_CRD_PACKAGES),paths=$(pkg)) output:crd:dir="$(RENDER_CRD_ABSDIR)"
+
+# Set UPDATE_GOLDEN=1 to rewrite test/integration/testdata/render/golden after an intended rendering change.
 .PHONY: test-integration
-test-integration: test-integration-deps ## Test generated CRD persistence and validation in a local API server.
+test-integration: test-integration-deps test-integration-crds ## Test CRD validation and rendered manifests in a local API server.
 	@set -e; assets="$(KUBEBUILDER_ASSETS)"; \
 	if [ -z "$$assets" ]; then \
 		assets=$$("$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)/k8s" -i -p path); \
 	fi; \
 	test -n "$$assets"; \
 	unset TEST_ASSET_KUBE_APISERVER TEST_ASSET_ETCD TEST_ASSET_KUBECTL; \
-	KUBEBUILDER_ASSETS="$$assets" go test -mod=vendor -tags=integration -count=1 -v ./test/integration/...
+	KUBEBUILDER_ASSETS="$$assets" RENDER_CRD_DIR="$(RENDER_CRD_ABSDIR)" \
+		go test -mod=vendor -tags=integration -count=1 -v ./test/integration/...
 
 .PHONY: ci-test-unit
 ci-test-unit:

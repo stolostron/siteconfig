@@ -1,0 +1,253 @@
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: InfraEnv
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-hcp_example-hcp
+  name: example-worker1.example.com
+  namespace: example-hcp
+spec:
+  additionalNTPSources:
+  - 192.0.2.2
+  cpuArchitecture: x86_64
+  ignitionConfigOverride: ""
+  ipxeScriptType: DiscoveryImageAlways
+  nmStateConfigLabelSelector:
+    matchLabels:
+      nmstate-label: example-worker1.example.com
+  pullSecretRef:
+    name: hosted-cluster-pull-secret
+  sshAuthorizedKey: ssh-rsa AAAA...
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: NMStateConfig
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    nmstate-label: example-worker1.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-hcp_example-hcp
+  name: example-worker1.example.com
+  namespace: example-hcp
+spec:
+  config:
+    dns-resolver:
+      config:
+        server:
+        - 192.0.2.2
+    interfaces:
+    - ipv4:
+        address:
+        - ip: 192.0.2.21
+          prefix-length: 24
+        enabled: true
+      name: eno1
+      state: up
+      type: ethernet
+    routes:
+      config:
+      - destination: 0.0.0.0/0
+        next-hop-address: 192.0.2.1
+        next-hop-interface: eno1
+        table-id: 254
+  interfaces:
+  - macAddress: AA:BB:CC:DD:EE:21
+    name: eno1
+---
+apiVersion: agent.open-cluster-management.io/v1
+kind: KlusterletAddonConfig
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "2"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-hcp_example-hcp
+  name: example-hcp
+  namespace: example-hcp
+spec:
+  applicationManager:
+    enabled: false
+  certPolicyController:
+    enabled: false
+  policyController:
+    enabled: true
+  searchCollector:
+    enabled: false
+---
+apiVersion: cluster.open-cluster-management.io/v1
+kind: ManagedCluster
+metadata:
+  annotations:
+    import.open-cluster-management.io/hosting-cluster-name: local-cluster
+    import.open-cluster-management.io/klusterlet-deploy-mode: Hosted
+    open-cluster-management/created-via: hypershift
+    siteconfig.open-cluster-management.io/sync-wave: "2"
+  labels:
+    cloud: BareMetal
+    ishosted: "true"
+    siteconfig.open-cluster-management.io/owned-by: example-hcp_example-hcp
+    sites: example-hcp
+    vendor: OpenShift
+  name: example-hcp
+spec:
+  hubAcceptsClient: true
+  leaseDurationSeconds: 60
+---
+apiVersion: hypershift.openshift.io/v1beta1
+kind: HostedCluster
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-hcp_example-hcp
+  name: example-hcp
+  namespace: example-hcp
+spec:
+  configuration:
+    operatorhub:
+      disableAllDefaultSources: true
+  controllerAvailabilityPolicy: HighlyAvailable
+  dns:
+    baseDomain: example.com
+  etcd:
+    managed:
+      storage:
+        type: PersistentVolume
+    managementType: Managed
+  fips: false
+  infraID: example-hcp
+  infrastructureAvailabilityPolicy: HighlyAvailable
+  networking:
+    clusterNetwork:
+    - cidr: 10.132.0.0/14
+      hostPrefix: 23
+    machineNetwork:
+    - cidr: 192.0.2.0/24
+    networkType: OVNKubernetes
+    serviceNetwork:
+    - cidr: 172.31.0.0/16
+  olmCatalogPlacement: management
+  platform:
+    agent:
+      agentNamespace: example-hcp
+    type: Agent
+  pullSecret:
+    name: hosted-cluster-pull-secret
+  release:
+    image: quay.io/openshift-release-dev/ocp-release:4.16.0-x86_64
+  services:
+  - service: APIServer
+    servicePublishingStrategy:
+      type: LoadBalancer
+  - service: OAuthServer
+    servicePublishingStrategy:
+      type: Route
+  - service: OIDC
+    servicePublishingStrategy:
+      type: Route
+  - service: Konnectivity
+    servicePublishingStrategy:
+      type: Route
+  - service: Ignition
+    servicePublishingStrategy:
+      type: Route
+  sshKey:
+    name: sshkey-example-hcp
+---
+apiVersion: hypershift.openshift.io/v1beta1
+kind: NodePool
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "2"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-hcp_example-hcp
+  name: example-worker1.example.com
+  namespace: example-hcp
+spec:
+  clusterName: example-hcp
+  config:
+  - name: machineconfigs-example-worker1.example.com
+  management:
+    autoRepair: true
+    inPlace:
+      maxUnavailable: 100%
+    upgradeType: InPlace
+  nodeLabels:
+    node-role.kubernetes.io/worker-du: ""
+  platform:
+    agent:
+      agentLabelSelector:
+        matchLabels:
+          agent-install.openshift.io/bmh: example-worker1.example.com
+    type: Agent
+  release:
+    image: quay.io/openshift-release-dev/ocp-release:4.16.0-x86_64
+  replicas: 1
+  tuningConfig:
+  - name: performanceprofile-example-worker1.example.com
+---
+apiVersion: metal3.io/v1alpha1
+kind: BareMetalHost
+metadata:
+  annotations:
+    bmac.agent-install.openshift.io.node-label.node-role.kubernetes.io/worker-du: ""
+    bmac.agent-install.openshift.io/hostname: example-worker1.example.com
+    bmac.agent-install.openshift.io/role: worker
+    inspect.metal3.io: ""
+    siteconfig.open-cluster-management.io/online-initialized: <clusterinstance-uid>
+    siteconfig.open-cluster-management.io/sync-wave: "3"
+  labels:
+    infraenvs.agent-install.openshift.io: example-worker1.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-hcp_example-hcp
+  name: example-worker1.example.com
+  namespace: example-hcp
+spec:
+  architecture: x86_64
+  automatedCleaningMode: disabled
+  bmc:
+    address: redfish-virtualmedia+https://192.0.2.10/redfish/v1/Systems/1
+    credentialsName: example-worker1-bmh-secret
+    disableCertificateVerification: true
+  bootMACAddress: AA:BB:CC:DD:EE:21
+  bootMode: UEFI
+  networkInterfaces:
+  - hostNetworkAttachment:
+      name: storage-trunk
+      namespace: example-hcp
+    name: eno2
+  online: true
+  rootDeviceHints:
+    deviceName: /dev/disk/by-path/pci-0000:01:00.0-scsi-0:2:0:0
+---
+apiVersion: metal3.io/v1alpha1
+kind: HostNetworkAttachment
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "0"
+  labels:
+    cluster.open-cluster-management.io/backup: cluster-activation
+    siteconfig.open-cluster-management.io/owned-by: example-hcp_example-hcp
+  name: storage-trunk
+  namespace: example-hcp
+spec:
+  allowedVLANs:
+  - "101"
+  - "102"
+  mode: trunk
+  mtu: 9000
+  nativeVLAN: 100
+---
+apiVersion: v1
+data:
+  id_rsa.pub: c3NoLXJzYSBBQUFBLi4u
+kind: Secret
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    hypershift.openshift.io/safe-to-delete-with-cluster: "true"
+    siteconfig.open-cluster-management.io/owned-by: example-hcp_example-hcp
+  name: sshkey-example-hcp
+  namespace: example-hcp
+type: Opaque

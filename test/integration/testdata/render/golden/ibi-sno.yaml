@@ -1,0 +1,134 @@
+---
+apiVersion: agent.open-cluster-management.io/v1
+kind: KlusterletAddonConfig
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "2"
+  labels:
+    installer.name: multiclusterhub
+    installer.namespace: open-cluster-management
+    siteconfig.open-cluster-management.io/owned-by: example-ibi-sno_example-ibi-sno
+  name: example-ibi-sno
+  namespace: example-ibi-sno
+spec:
+  applicationManager:
+    enabled: true
+  certPolicyController:
+    enabled: true
+  clusterName: example-ibi-sno
+  clusterNamespace: example-ibi-sno
+  iamPolicyController:
+    enabled: true
+  policyController:
+    enabled: true
+  searchCollector:
+    enabled: false
+---
+apiVersion: cluster.open-cluster-management.io/v1
+kind: ManagedCluster
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "2"
+  labels:
+    cloud: auto-detect
+    common: "true"
+    du-profile: latest
+    group-du-sno: ""
+    siteconfig.open-cluster-management.io/owned-by: example-ibi-sno_example-ibi-sno
+    sites: example-sno
+    vendor: auto-detect
+  name: example-ibi-sno
+spec:
+  hubAcceptsClient: true
+  leaseDurationSeconds: 60
+---
+apiVersion: extensions.hive.openshift.io/v1alpha1
+kind: ImageClusterInstall
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+    velero.io/restore-status: "true"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ibi-sno_example-ibi-sno
+  name: example-ibi-sno
+  namespace: example-ibi-sno
+spec:
+  additionalNTPSources:
+  - 1111:2222:3333:4444::2
+  bareMetalHostRef:
+    name: example-node1.example.com
+    namespace: example-ibi-sno
+  caBundleRef:
+    name: ibi-ca-bundle-ref
+  clusterDeploymentRef:
+    name: example-ibi-sno
+  extraManifestsRefs:
+  - name: sno-extra-manifest-configmap
+  hostname: example-node1.example.com
+  imageSetRef:
+    name: openshift-4.16
+  machineNetworks:
+  - cidr: 1111:2222:3333:4444::/64
+  sshKey: ssh-rsa AAAA...
+---
+apiVersion: hive.openshift.io/v1
+kind: ClusterDeployment
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+    velero.io/restore-status: "true"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ibi-sno_example-ibi-sno
+  name: example-ibi-sno
+  namespace: example-ibi-sno
+spec:
+  baseDomain: example.com
+  clusterInstallRef:
+    group: extensions.hive.openshift.io
+    kind: ImageClusterInstall
+    name: example-ibi-sno
+    version: v1alpha1
+  clusterName: example-ibi-sno
+  platform:
+    none: {}
+  pullSecretRef:
+    name: image-based-deployment-pull-secret
+---
+apiVersion: metal3.io/v1alpha1
+kind: BareMetalHost
+metadata:
+  annotations:
+    inspect.metal3.io: ""
+    siteconfig.open-cluster-management.io/online-initialized: <clusterinstance-uid>
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    cluster.open-cluster-management.io/backup: cluster-activation
+    siteconfig.open-cluster-management.io/owned-by: example-ibi-sno_example-ibi-sno
+  name: example-node1.example.com
+  namespace: example-ibi-sno
+spec:
+  automatedCleaningMode: disabled
+  bmc:
+    address: idrac-virtualmedia+https://[1111:2222:3333:4444::bbbb:1]/redfish/v1/Systems/System.Embedded.1
+    credentialsName: example-node1-bmh-secret
+    disableCertificateVerification: true
+  bootMACAddress: AA:BB:CC:DD:EE:11
+  bootMode: UEFISecureBoot
+  externallyProvisioned: true
+  online: false
+  preprovisioningNetworkDataName: example-node1.example.com
+  rootDeviceHints:
+    deviceName: /dev/disk/by-path/pci-0000:01:00.0-scsi-0:2:0:0
+---
+apiVersion: v1
+data:
+  nmstate: ZG5zLXJlc29sdmVyOgogIGNvbmZpZzoKICAgIHNlYXJjaDoKICAgIC0gZXhhbXBsZS5jb20KICAgIHNlcnZlcjoKICAgIC0gMTExMToyMjIyOjMzMzM6NDQ0NDo6MgppbnRlcmZhY2VzOgotIGlwdjQ6CiAgICBlbmFibGVkOiBmYWxzZQogIGlwdjY6CiAgICBhZGRyZXNzOgogICAgLSBpcDogMTExMToyMjIyOjMzMzM6NDQ0NDo6YWFhYToxCiAgICAgIHByZWZpeC1sZW5ndGg6IDY0CiAgICBlbmFibGVkOiB0cnVlCiAgbmFtZTogZW5vMQogIHN0YXRlOiB1cAogIHR5cGU6IGV0aGVybmV0CnJvdXRlczoKICBjb25maWc6CiAgLSBkZXN0aW5hdGlvbjogOjovMAogICAgbmV4dC1ob3AtYWRkcmVzczogMTExMToyMjIyOjMzMzM6NDQ0NDo6MQogICAgbmV4dC1ob3AtaW50ZXJmYWNlOiBlbm8xCiAgICB0YWJsZS1pZDogMjU0
+kind: Secret
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ibi-sno_example-ibi-sno
+  name: example-node1.example.com
+  namespace: example-ibi-sno
+type: Opaque

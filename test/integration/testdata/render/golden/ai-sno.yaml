@@ -1,0 +1,199 @@
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: InfraEnv
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ai-sno_example-ai-sno
+  name: example-node1.example.com
+  namespace: example-ai-sno
+spec:
+  additionalNTPSources:
+  - 1111:2222:3333:4444::2
+  clusterRef:
+    name: example-ai-sno
+    namespace: example-ai-sno
+  cpuArchitecture: x86_64
+  ignitionConfigOverride: ""
+  ipxeScriptType: DiscoveryImageAlways
+  networkDiscoveryDelaySeconds: 60
+  nmStateConfigLabelSelector:
+    matchLabels:
+      nmstate-label: example-node1.example.com
+  pullSecretRef:
+    name: assisted-deployment-pull-secret
+  sshAuthorizedKey: ssh-rsa AAAA...
+---
+apiVersion: agent-install.openshift.io/v1beta1
+kind: NMStateConfig
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    nmstate-label: example-node1.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-ai-sno_example-ai-sno
+  name: example-node1.example.com
+  namespace: example-ai-sno
+spec:
+  config:
+    dns-resolver:
+      config:
+        search:
+        - example.com
+        server:
+        - 1111:2222:3333:4444::2
+    interfaces:
+    - ipv4:
+        enabled: false
+      ipv6:
+        address:
+        - ip: 1111:2222:3333:4444::aaaa:1
+          prefix-length: 64
+        enabled: true
+      name: eno1
+      state: up
+      type: ethernet
+    routes:
+      config:
+      - destination: ::/0
+        next-hop-address: 1111:2222:3333:4444::1
+        next-hop-interface: eno1
+        table-id: 254
+  interfaces:
+  - macAddress: AA:BB:CC:DD:EE:11
+    name: eno1
+---
+apiVersion: agent.open-cluster-management.io/v1
+kind: KlusterletAddonConfig
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "2"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ai-sno_example-ai-sno
+  name: example-ai-sno
+  namespace: example-ai-sno
+spec:
+  applicationManager:
+    enabled: false
+  certPolicyController:
+    enabled: false
+  clusterName: example-ai-sno
+  clusterNamespace: example-ai-sno
+  iamPolicyController:
+    enabled: false
+  policyController:
+    enabled: true
+  searchCollector:
+    enabled: false
+---
+apiVersion: cluster.open-cluster-management.io/v1
+kind: ManagedCluster
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "2"
+  labels:
+    cloud: auto-detect
+    common: "true"
+    du-profile: latest
+    group-du-sno: ""
+    siteconfig.open-cluster-management.io/owned-by: example-ai-sno_example-ai-sno
+    sites: example-sno
+    vendor: auto-detect
+  name: example-ai-sno
+spec:
+  hubAcceptsClient: true
+  leaseDurationSeconds: 60
+---
+apiVersion: extensions.hive.openshift.io/v1beta1
+kind: AgentClusterInstall
+metadata:
+  annotations:
+    agent-install.openshift.io/install-config-overrides: '{"networking":{"networkType":"OVNKubernetes"},"capabilities":{"additionalEnabledCapabilities":["NodeTuning","OperatorLifecycleManager","Ingress"],"baselineCapabilitySet":"None"},"cpuPartitioningMode":"AllNodes"}'
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ai-sno_example-ai-sno
+  name: example-ai-sno
+  namespace: example-ai-sno
+spec:
+  clusterDeploymentRef:
+    name: example-ai-sno
+  holdInstallation: false
+  imageSetRef:
+    name: openshift-4.16
+  manifestsConfigMapRefs:
+  - name: sno-extra-manifest-configmap
+  networking:
+    clusterNetwork:
+    - cidr: 1001:1::/48
+      hostPrefix: 64
+    machineNetwork:
+    - cidr: 1111:2222:3333:4444::/64
+    serviceNetwork:
+    - 1001:2::/112
+  provisionRequirements:
+    arbiterAgents: 0
+    controlPlaneAgents: 1
+    workerAgents: 0
+  sshPublicKey: ssh-rsa AAAA...
+---
+apiVersion: hive.openshift.io/v1
+kind: ClusterDeployment
+metadata:
+  annotations:
+    siteconfig.open-cluster-management.io/sync-wave: "1"
+  labels:
+    siteconfig.open-cluster-management.io/owned-by: example-ai-sno_example-ai-sno
+  name: example-ai-sno
+  namespace: example-ai-sno
+spec:
+  baseDomain: example.com
+  clusterInstallRef:
+    group: extensions.hive.openshift.io
+    kind: AgentClusterInstall
+    name: example-ai-sno
+    version: v1beta1
+  clusterName: example-ai-sno
+  platform:
+    agentBareMetal:
+      agentSelector:
+        matchLabels:
+          cluster-name: example-ai-sno
+  pullSecretRef:
+    name: assisted-deployment-pull-secret
+---
+apiVersion: metal3.io/v1alpha1
+kind: BareMetalHost
+metadata:
+  annotations:
+    bmac.agent-install.openshift.io/hostname: example-node1.example.com
+    bmac.agent-install.openshift.io/ignition-config-overrides: '{ "ignition": { "version":
+      "3.2.0" }, "storage": { "disks": [ { "device": "/dev/disk/by-id/wwn-0x6b07b250ebb9d0002a33509f24af1f62",
+      "partitions": [ { "label": "var-lib-containers", "sizeMiB": 0, "startMiB": 250000
+      } ], "wipeTable": false } ], "filesystems": [ { "device": "/dev/disk/by-partlabel/var-lib-containers",
+      "format": "xfs", "mountOptions": [ "defaults", "prjquota" ], "path": "/var/lib/containers",
+      "wipeFilesystem": true } ] }, "systemd": { "units": [ { "contents": "# Generated
+      by Butane\n[Unit]\nRequires=systemd-fsck@dev-disk-by\\x2dpartlabel-var\\x2dlib\\x2dcontainers.service\nAfter=systemd-fsck@dev-disk-by\\x2dpartlabel-var\\x2dlib\\x2dcontainers.service\n\n[Mount]\nWhere=/var/lib/containers\nWhat=/dev/disk/by-partlabel/var-lib-containers\nType=xfs\nOptions=defaults,prjquota\n\n[Install]\nRequiredBy=local-fs.target",
+      "enabled": true, "name": "var-lib-containers.mount" } ] } } '
+    bmac.agent-install.openshift.io/role: master
+    inspect.metal3.io: ""
+    siteconfig.open-cluster-management.io/online-initialized: <clusterinstance-uid>
+    siteconfig.open-cluster-management.io/sync-wave: "3"
+  labels:
+    cluster.open-cluster-management.io/backup: cluster-activation
+    infraenvs.agent-install.openshift.io: example-node1.example.com
+    siteconfig.open-cluster-management.io/owned-by: example-ai-sno_example-ai-sno
+  name: example-node1.example.com
+  namespace: example-ai-sno
+spec:
+  architecture: x86_64
+  automatedCleaningMode: disabled
+  bmc:
+    address: idrac-virtualmedia+https://[1111:2222:3333:4444::bbbb:1]/redfish/v1/Systems/System.Embedded.1
+    credentialsName: example-node1-bmh-secret
+    disableCertificateVerification: true
+  bootMACAddress: AA:BB:CC:DD:EE:11
+  bootMode: UEFISecureBoot
+  online: true
+  rootDeviceHints:
+    deviceName: /dev/disk/by-path/pci-0000:01:00.0-scsi-0:2:0:0
